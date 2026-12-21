@@ -33,7 +33,7 @@ macOS, que se actualizan con el sistema y no con cada app) está sin decidir. No
   **Pendiente:** que el release de core-generator publique los headers instalados, y que `just kernel-headers` los
   baje de ahí sin clonar el kernel. El kernel sí queda como submódulo en core-generator: el paso `since` recorre la
   historia de git del kernel para saber desde qué versión existe cada ítem, y un tarball no la trae.
-- **`libc/rt`** no tiene dependencias de Rust: sólo `core`, con `build-std`.
+- **`libc/rt`** depende sólo de `midland-uapi` (`=0.1.0-rc.2`: las syscalls, las constantes y los tipos de la UAPI del kernel fijado; no_std y sin dependencias propias) y de `core`, con `build-std`. No tiene números de syscall ni constantes de la UAPI a mano. Mientras rc.2 no esté en crates.io, el `Cargo.lock` no se commitea: se regenera al publicarse.
 - **El toolchain y el target de Rust**: copias (`rust-toolchain.toml`, `targets/x86_64-unknown-linux-midland.json`)
   de las de core-generator (`rust-toolchain.toml`, `uapi/targets/`); `just check-igual-al-generador` falla si son
   distintas.

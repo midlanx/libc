@@ -23,24 +23,25 @@
 //! palabra y volver a mirar el estado; quien libera publica el estado y *después* mira `waiters`
 //! (todo `SeqCst`): o el que duerme ve el lock libre, o el que libera lo ve y lo despierta.
 
-use crate::sys::{self, SYS_FUTEX};
+use crate::sys;
+use midland_uapi::{consts, raw, types::__kernel_timespec};
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering::SeqCst, Ordering::Relaxed};
 
-const EBUSY: i32 = 16;
-const EDEADLK: i32 = 35;
-const EPERM: i32 = 1;
-const EINVAL: i32 = 22;
-const EAGAIN: i32 = 11;
-const ETIMEDOUT: i32 = 110;
+const EBUSY: i32 = consts::EBUSY as i32;
+const EDEADLK: i32 = consts::EDEADLK as i32;
+const EPERM: i32 = consts::EPERM as i32;
+const EINVAL: i32 = consts::EINVAL as i32;
+const EAGAIN: i32 = consts::EAGAIN as i32;
+const ETIMEDOUT: i32 = consts::ETIMEDOUT as i32;
 
-const FUTEX_WAIT_BITSET: usize = 9;
-const FUTEX_WAKE: usize = 1;
-const FUTEX_PRIVATE_FLAG: usize = 128;
-const FUTEX_CLOCK_REALTIME: usize = 256;
-const FUTEX_BITSET_MATCH_ANY: usize = 0xffff_ffff;
+const FUTEX_WAIT_BITSET: i32 = consts::FUTEX_WAIT_BITSET as i32;
+const FUTEX_WAKE: i32 = consts::FUTEX_WAKE as i32;
+const FUTEX_PRIVATE_FLAG: i32 = consts::FUTEX_PRIVATE_FLAG as i32;
+const FUTEX_CLOCK_REALTIME: i32 = consts::FUTEX_CLOCK_REALTIME as i32;
+const FUTEX_BITSET_MATCH_ANY: u32 = consts::FUTEX_BITSET_MATCH_ANY;
 
-const CLOCK_REALTIME: i32 = 0;
-const CLOCK_MONOTONIC: i32 = 1;
+const CLOCK_REALTIME: i32 = consts::CLOCK_REALTIME as i32;
+const CLOCK_MONOTONIC: i32 = consts::CLOCK_MONOTONIC as i32;
 
 #[repr(C)]
 pub struct RwLock {
@@ -76,21 +77,21 @@ fn me() -> i32 {
 }
 
 impl RwLock {
-    fn private(&self) -> usize {
+    fn private(&self) -> i32 {
         if self.flags.load(Relaxed) & 1 == 0 { FUTEX_PRIVATE_FLAG } else { 0 }
     }
 
     /// Duerme mientras `seq` valga `g`. `Err(ETIMEDOUT)` si venció el plazo.
     fn wait(&self, g: u32, plazo: Option<(i32, *const Timespec)>) -> Result<(), i32> {
         let (op, ts) = match plazo {
-            None => (FUTEX_WAIT_BITSET | self.private(), 0usize),
+            None => (FUTEX_WAIT_BITSET | self.private(), core::ptr::null()),
             Some((clock, ts)) => {
                 let rt = if clock == CLOCK_REALTIME { FUTEX_CLOCK_REALTIME } else { 0 };
-                (FUTEX_WAIT_BITSET | self.private() | rt, ts as usize)
+                (FUTEX_WAIT_BITSET | self.private() | rt, ts.cast::<__kernel_timespec>())
             }
         };
-        let r = unsafe { sys::sc(SYS_FUTEX, self.seq.as_ptr() as usize, op, g as usize, ts, 0, FUTEX_BITSET_MATCH_ANY) };
-        if r == -(ETIMEDOUT as isize) {
+        let r = unsafe { raw::futex(self.seq.as_ptr(), op, g, ts, core::ptr::null_mut(), FUTEX_BITSET_MATCH_ANY) };
+        if r == -(consts::ETIMEDOUT as isize) {
             return Err(ETIMEDOUT);
         }
         Ok(()) // 0, EAGAIN (cambió la palabra) o EINTR: volver a mirar
@@ -99,7 +100,7 @@ impl RwLock {
     fn wake_all(&self) {
         if self.waiters.load(SeqCst) > 0 {
             self.seq.fetch_add(1, SeqCst);
-            unsafe { sys::sc(SYS_FUTEX, self.seq.as_ptr() as usize, FUTEX_WAKE | self.private(), i32::MAX as usize, 0, 0, 0) };
+            unsafe { raw::futex(self.seq.as_ptr(), FUTEX_WAKE | self.private(), i32::MAX as u32, core::ptr::null(), core::ptr::null_mut(), 0) };
         }
     }
 

@@ -26,6 +26,7 @@
 
 use crate::sys;
 use core::ffi::{c_char, c_void};
+use midland_uapi::{consts, raw};
 
 unsafe extern "C" {
     /// `LIBC_NAMESPACE::self` (`thread.h:234`): `thread_local Thread self`, con `Thread = {attrib}`.
@@ -61,13 +62,13 @@ unsafe extern "C" {
 
 /// "MIDLAND!" (contrato v2 §2), en `%fs:0x10` de un hilo de Midland y al principio del bloque de la isla.
 pub const MIDLAND_MARK: u64 = 0x4d49_444c_414e_4421;
-const EINVAL: i32 = 22;
+const EINVAL: i32 = consts::EINVAL as i32;
 
 const THREAD_STYLE_POSIX: u8 = 1;
 const THREAD_STYLE_STDC: u8 = 2;
 const THRD_SUCCESS: i32 = 4;
 const THRD_ERROR: i32 = 6;
-const ERANGE: i32 = 34;
+const ERANGE: i32 = consts::ERANGE as i32;
 
 /// `pthread_t` de LLVM libc (`__thread_type`): un struct con un puntero.
 #[repr(C)]
@@ -226,16 +227,6 @@ pub extern "C" fn thrd_detach(t: PthreadT) -> i32 {
 
 // ---- el nombre del hilo (Mesa: u_thread.c:101) ----
 
-const PR_SET_NAME: usize = 15;
-const PR_GET_NAME: usize = 16;
-const SYS_PRCTL: usize = 157;
-const SYS_OPENAT: usize = 257;
-const SYS_READ: usize = 0;
-const SYS_CLOSE: usize = 3;
-const AT_FDCWD: isize = -100;
-const O_RDONLY: usize = 0;
-const O_WRONLY: usize = 1;
-const O_CLOEXEC: usize = 0o2000000;
 
 /// "/proc/self/task/<tid>/comm\0" en `buf`.
 fn comm_path(tid: i32, buf: &mut [u8; 48]) {
@@ -264,9 +255,7 @@ fn comm_path(tid: i32, buf: &mut [u8; 48]) {
     }
 }
 
-fn neg(r: isize) -> i32 {
-    if (-4095..0).contains(&r) { -r as i32 } else { 0 }
-}
+use crate::sys::errno_de as neg;
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pthread_setname_np(t: PthreadT, name: *const c_char) -> i32 {
@@ -278,7 +267,7 @@ pub unsafe extern "C" fn pthread_setname_np(t: PthreadT, name: *const c_char) ->
         return ERANGE;
     }
     if t == pthread_self() {
-        return neg(unsafe { sys::sc(SYS_PRCTL, PR_SET_NAME, name as usize, 0, 0, 0, 0) });
+        return neg(unsafe { raw::prctl(consts::PR_SET_NAME as i32, name as u64, 0, 0, 0) });
     }
     let tid = match crate::sched::tid_of(t) {
         Ok(x) => x,
@@ -286,13 +275,13 @@ pub unsafe extern "C" fn pthread_setname_np(t: PthreadT, name: *const c_char) ->
     };
     let mut p = [0u8; 48];
     comm_path(tid, &mut p);
-    let fd = unsafe { sys::sc(SYS_OPENAT, AT_FDCWD as usize, p.as_ptr() as usize, O_WRONLY | O_CLOEXEC, 0, 0, 0) };
+    let fd = unsafe { raw::openat(consts::AT_FDCWD, p.as_ptr(), (consts::O_WRONLY | consts::O_CLOEXEC) as i32, 0) };
     if fd < 0 {
         return neg(fd);
     }
-    let w = unsafe { sys::sc(sys::SYS_WRITE, fd as usize, name as usize, len, 0, 0, 0) };
-    unsafe { sys::sc(SYS_CLOSE, fd as usize, 0, 0, 0, 0, 0) };
-    if w < 0 { neg(w) } else if w as usize != len { 5 /* EIO */ } else { 0 }
+    let w = unsafe { raw::write(fd as u32, name as *const u8, len as u64) };
+    unsafe { raw::close(fd as u32) };
+    if w < 0 { neg(w) } else if w as usize != len { consts::EIO as i32 } else { 0 }
 }
 
 #[unsafe(no_mangle)]
@@ -302,7 +291,7 @@ pub unsafe extern "C" fn pthread_getname_np(t: PthreadT, buf: *mut c_char, size:
     }
     let mut tmp = [0u8; 17];
     if t == pthread_self() {
-        let r = neg(unsafe { sys::sc(SYS_PRCTL, PR_GET_NAME, tmp.as_mut_ptr() as usize, 0, 0, 0, 0) });
+        let r = neg(unsafe { raw::prctl(consts::PR_GET_NAME as i32, tmp.as_mut_ptr() as u64, 0, 0, 0) });
         if r != 0 {
             return r;
         }
@@ -313,12 +302,12 @@ pub unsafe extern "C" fn pthread_getname_np(t: PthreadT, buf: *mut c_char, size:
         };
         let mut p = [0u8; 48];
         comm_path(tid, &mut p);
-        let fd = unsafe { sys::sc(SYS_OPENAT, AT_FDCWD as usize, p.as_ptr() as usize, O_RDONLY | O_CLOEXEC, 0, 0, 0) };
+        let fd = unsafe { raw::openat(consts::AT_FDCWD, p.as_ptr(), (consts::O_RDONLY | consts::O_CLOEXEC) as i32, 0) };
         if fd < 0 {
             return neg(fd);
         }
-        let n = unsafe { sys::sc(SYS_READ, fd as usize, tmp.as_mut_ptr() as usize, 16, 0, 0, 0) };
-        unsafe { sys::sc(SYS_CLOSE, fd as usize, 0, 0, 0, 0, 0) };
+        let n = unsafe { raw::read(fd as u32, tmp.as_mut_ptr(), 16) };
+        unsafe { raw::close(fd as u32) };
         if n < 0 {
             return neg(n);
         }
@@ -348,8 +337,7 @@ pub unsafe extern "C" fn pthread_getname_np(t: PthreadT, buf: *mut c_char, size:
 #[unsafe(no_mangle)]
 pub extern "C" fn fork() -> i32 {
     unsafe { llvm_invoke_prepare() };
-    const SYS_FORK: usize = 57;
-    let r = unsafe { sys::sc(SYS_FORK, 0, 0, 0, 0, 0, 0) };
+    let r = unsafe { raw::fork() };
     if r == 0 {
         let t = crate::this_thread();
         t.tid = 0;

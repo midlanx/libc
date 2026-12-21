@@ -17,10 +17,11 @@
 //! que llama: `linux/thread.cpp:383-385`, medido en `vk_render` desde un hilo crudo).
 
 use crate::hilos::{self, PthreadT};
-use crate::sys::{self, SYS_SCHED_GETPARAM, SYS_SCHED_GETSCHEDULER, SYS_SCHED_SETSCHEDULER};
+use crate::sys;
 use core::ffi::c_void;
+use midland_uapi::{consts, raw, types::sched_param};
 
-const ESRCH: i32 = 3;
+const ESRCH: i32 = consts::ESRCH as i32;
 
 /// `offsetof(ThreadAttributes, tid)` en LLVM libc 22.1.8, x86_64 (verificado por `llvm_layout`).
 pub const LLVM_TID_OFFSET: usize = 0x34;
@@ -41,15 +42,13 @@ pub(crate) fn tid_of(t: PthreadT) -> Result<i32, i32> {
     if tid > 0 { Ok(tid) } else { Err(ESRCH) }
 }
 
-fn err(r: isize) -> i32 {
-    if (-4095..0).contains(&r) { -r as i32 } else { 0 }
-}
+use crate::sys::errno_de as err;
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pthread_setschedparam(t: PthreadT, policy: i32, param: *const c_void) -> i32 {
     match tid_of(t) {
         Err(e) => e,
-        Ok(tid) => err(unsafe { sys::sc(SYS_SCHED_SETSCHEDULER, tid as usize, policy as usize, param as usize, 0, 0, 0) }),
+        Ok(tid) => err(unsafe { raw::sched_setscheduler(tid, policy, param as *mut sched_param) }),
     }
 }
 
@@ -59,11 +58,11 @@ pub unsafe extern "C" fn pthread_getschedparam(t: PthreadT, policy: *mut i32, pa
         Err(e) => return e,
         Ok(tid) => tid,
     };
-    let p = unsafe { sys::sc(SYS_SCHED_GETSCHEDULER, tid as usize, 0, 0, 0, 0, 0) };
+    let p = unsafe { raw::sched_getscheduler(tid) };
     if err(p) != 0 {
         return err(p);
     }
-    let e = err(unsafe { sys::sc(SYS_SCHED_GETPARAM, tid as usize, param as usize, 0, 0, 0, 0) });
+    let e = err(unsafe { raw::sched_getparam(tid, param as *mut sched_param) });
     if e != 0 {
         return e;
     }

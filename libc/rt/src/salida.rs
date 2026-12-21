@@ -7,10 +7,8 @@
 //! LLVM libc, `print` se cuelga (el lock de `FILE`, anexo B, B.1). Nada más del runtime ni de la libc
 //! cambia.
 //!
-//! Las syscalls son las de `sys::sc`, como en el resto de `libc-rt` (`write` = 1, `poll` = 7): la isla
-//! habla con el kernel con sus propias syscalls crudas y no depende de `midland-uapi`. Sumarlo acá
-//! obligaría a hacerlo dependencia de todo el build de la isla por dos números de la ABI de x86_64 que
-//! no cambian.
+//! Las syscalls (`write`, `poll`) y sus constantes son las de `midland-uapi`, como en el resto de `libc-rt`: la
+//! isla no tiene números de syscall ni valores de la UAPI a mano.
 //!
 //! El diseño:
 //! - un búfer por hilo (`#[thread_local]`, 4096 B = `PIPE_BUF`), sin locks: cada hilo junta lo
@@ -36,19 +34,11 @@
 //!   y `print` de Swift hacia una pipe o un archivo, el orden entre los dos puede cambiar.
 
 use crate::sys;
+use midland_uapi::{consts, raw, types::pollfd};
 
 const BUF: usize = 4096;
-const EINTR: isize = -4;
-const EAGAIN: isize = -11;
-const SYS_POLL: usize = 7;
-const POLLOUT: i16 = 0x4;
-
-#[repr(C)]
-struct PollFd {
-    fd: i32,
-    events: i16,
-    revents: i16,
-}
+const EINTR: isize = -(consts::EINTR as isize);
+const EAGAIN: isize = -(consts::EAGAIN as isize);
 
 /// Avisa una sola vez (stderr, sin stdio) que la salida se descartó: `print` no tiene por dónde
 /// devolver el error, pero tampoco se pierde en silencio (regla 5).
@@ -71,14 +61,14 @@ static mut SALIDA: Salida = Salida { depth: 0, len: 0, buf: [0; BUF] };
 fn write_all(mut p: *const u8, mut n: usize) {
     while n > 0 {
         // SAFETY: `p` apunta a `n` bytes legibles (el búfer del hilo o lo que pasó Swift).
-        let r = unsafe { sys::sc(sys::SYS_WRITE, 1, p as usize, n, 0, 0, 0) };
+        let r = unsafe { raw::write(1, p, n as u64) };
         if r == EINTR {
             continue;
         }
         if r == EAGAIN {
-            let mut pfd = PollFd { fd: 1, events: POLLOUT, revents: 0 };
+            let mut pfd = pollfd { fd: 1, events: consts::POLLOUT as i16, revents: 0 };
             // SAFETY: `pfd` es un `struct pollfd` válido y vive durante la syscall.
-            unsafe { sys::sc(SYS_POLL, &mut pfd as *mut PollFd as usize, 1, usize::MAX, 0, 0, 0) };
+            unsafe { raw::poll(&mut pfd, 1, -1) };
             continue;
         }
         if r <= 0 {
