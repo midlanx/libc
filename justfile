@@ -15,7 +15,7 @@
 # - Los headers de la UAPI del kernel salen del kernel que fija midlanx/core-generator (el mismo commit que usa el
 #   generador del IR). Hoy, de un árbol del kernel local (`MIDLANX_LINUX`, por defecto el submódulo ir/linux de un
 #   clon de core-generator al lado de este); cuando el release de core-generator publique los headers, de ahí.
-# - midland-uapi (libc/rt, feature alloc) sale de crates.io.
+# - libc/rt (la isla en Rust) no tiene dependencias: sólo core, con build-std.
 #
 # Regla: acá no hay scripts .sh sueltos. Todo comando del proyecto vive en un justfile.
 
@@ -224,7 +224,7 @@ _cross:
 
 # Compila la parte C23 (libc/, Meson) contra LLVM libc, corre sus tests y verifica que los
 # binarios no tocan glibc: estáticos, sin PT_INTERP ni PT_DYNAMIC, sin NEEDED.
-# libc/rt (Rust) trae midland-uapi de crates.io, sólo con su feature alloc.
+# libc/rt (Rust) no tiene dependencias: sólo core, con build-std.
 [doc("Compila la parte C23 (libc/), corre sus tests y verifica que los binarios sean estáticos")]
 libc: _cross
     #!/usr/bin/env bash

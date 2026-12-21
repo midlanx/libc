@@ -33,7 +33,7 @@ macOS, que se actualizan con el sistema y no con cada app) está sin decidir. No
   **Pendiente:** que el release de core-generator publique los headers instalados, y que `just kernel-headers` los
   baje de ahí sin clonar el kernel. El kernel sí queda como submódulo en core-generator: el paso `since` recorre la
   historia de git del kernel para saber desde qué versión existe cada ítem, y un tarball no la trae.
-- **`midland-uapi`** (sólo `libc/rt` con su feature `alloc`): de crates.io, `0.1.0-rc.1`.
+- **`libc/rt`** no tiene dependencias de Rust: sólo `core`, con `build-std`.
 - **El toolchain y el target de Rust**: copias (`rust-toolchain.toml`, `targets/x86_64-unknown-linux-midland.json`)
   de las de core-generator (`rust-toolchain.toml`, `uapi/targets/`); `just check-igual-al-generador` falla si son
   distintas.
@@ -201,8 +201,10 @@ La tabla completa, con qué se hizo con cada una, está en el doc 10.
   - La libc depende del runtime, nunca al revés. `libc/rt` deja de tener su `sys.rs` (syscalls con números a mano)
     y sus propios locks: se apoya en el núcleo y en `midland-uapi`.
   - Los dos heaps (RFC 0004 §0) son **un solo allocator con dos instancias**: el `malloc` de esta libc es la
-    instancia de la isla del malloc de Midland (hoy `midlanx_core::alloc`). Cuando exista, el prototipo `libc/rt/src/alloc` (apagado, sólo para
-    medir) sobra; borrarlo lo decide William.
+    instancia de la isla del malloc de Midland (hoy `midlanx_core::alloc`). Mientras no exista, la isla sigue con
+    Scudo. El prototipo viejo del allocator de la isla (`libc/rt/src/alloc`, apagado, sólo para medir contra Scudo)
+    se borró el 2026-12-20 (William: "si borra ese malloc por que ya lo tenemos en el core"); lo medido con él está
+    en los docs 30 y 31 de GitLab (`core/alloc`).
   - La fachada POSIX va en Rust donde es traducción fina sobre el núcleo (`pthread_*`, `malloc`/`free`, `exit`) y en
     C23 donde el contrato exige C: headers, macros, `static inline`, funciones variádicas (`printf`, `open`, `ioctl`:
     Rust estable no las puede definir) y `setjmp`/`longjmp`.

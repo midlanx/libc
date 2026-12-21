@@ -8,9 +8,9 @@
 //! cambia.
 //!
 //! Las syscalls son las de `sys::sc`, como en el resto de `libc-rt` (`write` = 1, `poll` = 7): la isla
-//! habla con el kernel con sus propias syscalls crudas y no depende de `midland-uapi` (que sólo
-//! entra, opcional, con la feature `alloc`). Sumarlo acá obligaría a hacerlo dependencia de todo
-//! el build de la isla por dos números de la ABI de x86_64 que no cambian.
+//! habla con el kernel con sus propias syscalls crudas y no depende de `midland-uapi`. Sumarlo acá
+//! obligaría a hacerlo dependencia de todo el build de la isla por dos números de la ABI de x86_64 que
+//! no cambian.
 //!
 //! El diseño:
 //! - un búfer por hilo (`#[thread_local]`, 4096 B = `PIPE_BUF`), sin locks: cada hilo junta lo

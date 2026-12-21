@@ -38,8 +38,6 @@
 #![no_std]
 #![feature(thread_local)]
 
-#[cfg(feature = "alloc")]
-mod alloc;
 mod hilos;
 mod otros;
 mod rwlock;
