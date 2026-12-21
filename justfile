@@ -1,105 +1,136 @@
-# midland2/core/libc — command runner (https://github.com/casey/just)
+# midlanx/libc — command runner (https://github.com/casey/just)
 #
 #   just              lista las recetas
 #
-# midland-libc: LLVM libc 22.1.8 en full build con Scudo, la parte C23 (libc/) y la isla en Rust (libc/rt), y libc++
-# sobre ella. Lo compilado de acá (build/sysroot y build/libc/libmidland-c.a) lo toman los demás repos (core/kernel,
-# core/alloc, core/rt, core/swift, los frameworks) por la ruta del árbol. Swift (el runtime y swift-exec) vive en
-# core/swift desde el 2026-12-02.
+# midlanx-libc: LLVM libc 22.1.8 en full build con Scudo, la parte C23 (libc/) y la isla en Rust (libc/rt), y libc++
+# sobre ella. Lo compilado de acá (build/sysroot y build/libc/libmidland-c.a) y los overlays de libc/include los usan
+# midlanx/core (las pruebas que se enlazan con C), el runtime de Swift y lo que se enlace con C.
 #
-# Desde un clon limpio en el árbol, en orden: just llvm-libc-fetch · llvm-libc · libcxx · libc (o `just setup`).
-# Los headers del kernel salen del kernel fijado de core/uapi (su submódulo linux: `just kernel` allá).
+# Desde un clon limpio, en orden: just llvm-fetch · kernel-headers · llvm-libc · libcxx · libc (o `just setup`).
 #
-# Este repo vive en el árbol de Midland, ~/midland2, con las mismas rutas que el grupo midland2 de GitLab
-# (core/{uapi,kernel,alloc,rt,libc}, frameworks/…, platform/…, apps/…). Lo de los otros repos se toma por Cargo
-# (git a GitLab, y en local el [patch] de ~/midland2/.cargo/config.toml a la carpeta) o, si es compilado
-# (el sysroot de core/libc, radv de video), por la ruta del árbol: `arbol` abajo. Nada de submódulos de otros
-# repos de midland2.
+# Sin submódulos:
+# - LLVM sale del tarball de su release (llvm-project-<versión>.src.tar.xz), con el sha256 fijado acá y la firma GPG
+#   del release verificada, igual que el toolchain de Swift. Los parches de libc/patches/llvm van sobre la copia
+#   extraída (build/llvm-src), nunca sobre algo compartido.
+# - Los headers de la UAPI del kernel salen del kernel que fija midlanx/core-generator (el mismo commit que usa el
+#   generador del IR). Hoy, de un árbol del kernel local (`MIDLANX_LINUX`, por defecto el submódulo ir/linux de un
+#   clon de core-generator al lado de este); cuando el release de core-generator publique los headers, de ahí.
+# - midland-uapi (libc/rt, feature alloc) sale de crates.io.
 #
 # Regla: acá no hay scripts .sh sueltos. Todo comando del proyecto vive en un justfile.
 
 set shell := ["bash", "-uc"]
 
 root  := justfile_directory()
-# La raíz del árbol ~/midland2 (este repo está en <árbol>/core/libc).
-arbol := root / ".." / ".."
+
+# LLVM fijado: la versión del release y el sha256 de su tarball. Cambiar la versión invalida lo medido hasta re-medir,
+# y el alias de check-isla (_ZN19__llvm_libc_22_1_8_…) lleva la versión: se cambia junto.
+llvm_version := "22.1.8"
+llvm_sha256  := "922f1817a0df7b1489272d18134ee0087a8b068828f87ac63b9861b1a9965888"
+# La llave que firmó el release (Douglas Yung, release manager de LLVM 22), de https://releases.llvm.org/release-keys.asc.
+llvm_key     := "FFB3368980F3E6BB5737145A316C56D064CACBA5"
+
+# Un clon de midlanx/core-generator al lado de este: la fuente del toolchain y el target de Rust, y del kernel fijado.
+generador := root / ".." / "core-generator"
+# El árbol del kernel del que salen los headers de la UAPI (`make headers_install`).
+kernel := env_var_or_default("MIDLANX_LINUX", generador / "ir" / "linux")
 
 [private]
 default:
     @just --list --unsorted
 
-# El kernel fijado vive en core/uapi (su submódulo linux): de ahí salen los headers de la UAPI del sysroot.
-kernel := arbol / "core" / "uapi" / "linux"
-
 # ─────────────────────────────────────────────────────────────
-# Puesta en marcha. Rust y los paquetes del sistema: `just deps` y `just rust-install` en core/uapi.
+# Puesta en marcha. Paquetes del host: clang, lld, llvm (llvm-ar, llvm-nm), cmake, meson, ninja, curl, gpg, xz,
+# make; Rust con rustup (rust-toolchain.toml).
 # ─────────────────────────────────────────────────────────────
 
-[doc("Trae el submódulo de este repo: LLVM (sparse). El kernel es de core/uapi ('just kernel' allá)")]
-fetch: llvm-libc-fetch
+[doc("Desde cero: LLVM (tarball firmado), los headers del kernel, LLVM libc, libc++ y nuestra libc")]
+setup: llvm-fetch kernel-headers llvm-libc libcxx libc
+
+# Baja el tarball del release de LLVM a build/dl (una sola vez), verifica el sha256 fijado y la firma GPG del release
+# con la llave fijada, en un keyring temporal (no toca el del usuario). Si el sha256 no coincide, falla y lo borra.
+[doc("Baja el tarball de LLVM del release, con el sha256 y la firma GPG verificados")]
+llvm-fetch:
     #!/usr/bin/env bash
     set -euo pipefail
-    [[ -f "{{kernel}}/Makefile" ]] || echo "AVISO: falta el kernel fijado en {{kernel}}: corré 'just kernel' en core/uapi (lo pide 'just llvm-libc')" >&2
+    cd "{{root}}"
+    dl=build/dl; tar="llvm-project-{{llvm_version}}.src.tar.xz"
+    url="https://github.com/llvm/llvm-project/releases/download/llvmorg-{{llvm_version}}/$tar"
+    mkdir -p "$dl"
+    if [[ ! -f "$dl/$tar" ]]; then
+      curl -fL --retry 3 -o "$dl/$tar.part" "$url"
+      mv "$dl/$tar.part" "$dl/$tar"
+    fi
+    curl -fsSL --retry 3 -o "$dl/$tar.sig" "$url.sig"
+    curl -fsSL --retry 3 -o "$dl/llvm-release-keys.asc" https://releases.llvm.org/release-keys.asc
+    sha=$(sha256sum "$dl/$tar" | cut -d' ' -f1)
+    if [[ "$sha" != "{{llvm_sha256}}" ]]; then
+      rm -f -- "${dl:?}/${tar:?}"
+      echo "FALLA: el sha256 de $tar era $sha, no {{llvm_sha256}} (borrado)" >&2; exit 1
+    fi
+    g=$(mktemp -d); trap 'rm -rf -- "${g:?}"' EXIT
+    gpg -q --homedir "$g" --import "$dl/llvm-release-keys.asc" 2>/dev/null
+    firma=$(gpg --homedir "$g" --status-fd 1 --verify "$dl/$tar.sig" "$dl/$tar" 2>/dev/null | sed -n 's/^\[GNUPG:\] VALIDSIG \([0-9A-F]*\) .*/\1/p')
+    [[ "$firma" == "{{llvm_key}}" ]] || { echo "FALLA: la firma de $tar no es de la llave {{llvm_key}} (es '${firma:-ninguna}')" >&2; exit 1; }
+    echo "==> $tar: sha256 y firma buenos ({{llvm_key}})"
 
-[doc("Desde cero: LLVM (sparse), LLVM libc, libc++ y nuestra libc")]
-setup: fetch llvm-libc libcxx libc
+# Los headers de la UAPI del kernel fijado (linux/futex.h, asm/unistd.h…) en build/sysroot/include: los piden LLVM
+# libc, la parte C23, libc++, Mesa y Swift. Kbuild fuera del árbol (O=build/kernel-headers): el árbol queda intacto.
+[doc("Instala los headers de la UAPI del kernel fijado (de core-generator) en build/sysroot")]
+kernel-headers:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "{{root}}"
+    k="{{kernel}}"
+    [[ -f "$k/Makefile" ]] || { echo "FALLA: no hay un árbol del kernel en $k: cloná midlanx/core-generator al lado de este repo y corré 'git submodule update --init --checkout --depth 1 ir/linux' allá, o poné MIDLANX_LINUX=<árbol del kernel>" >&2; exit 1; }
+    echo "==> headers de la UAPI de $(make -s -C "$k" kernelversion) ($(git -C "$k" rev-parse --short HEAD 2>/dev/null || echo 'sin git'))"
+    make -s -C "$k" O="{{root}}/build/kernel-headers" ARCH=x86_64 headers_install INSTALL_HDR_PATH="{{root}}/build/sysroot"
 
 # ─────────────────────────────────────────────────────────────
 # La libc: LLVM libc (full build, Scudo) + la parte C23 + la isla en Rust, y libc++ sobre ella.
 # ─────────────────────────────────────────────────────────────
 
-# Trae llvm-project shallow y sparse (~100 MB en vez de varios GB).
-llvm-libc-fetch:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "{{root}}"
-    if [[ ! -f llvm-project/libc/CMakeLists.txt ]]; then
-      git submodule init llvm-project
-      git submodule update --init --checkout --depth 1 --filter=blob:none llvm-project
-    fi
-    git -C llvm-project sparse-checkout set libc runtimes cmake llvm/cmake llvm/utils/lit llvm/utils/llvm-lit \
-      third-party compiler-rt libcxx libcxxabi libunwind
-    git -C llvm-project log --oneline -1
-
 # Compila LLVM libc en full build y la instala en build/sysroot (headers, libc.a, crt1.o).
 # malloc es Scudo (compiler-rt), el allocator endurecido de LLVM: en full build no hay otro.
 # Scudo cuelga de COMPILER_RT_BUILD_SANITIZERS: apagarlo deja la libc sin malloc/free.
-[doc("Compila e instala LLVM libc (full build, Scudo, builtins) y la UAPI del kernel en build/sysroot")]
+[doc("Compila e instala LLVM libc (full build, Scudo, builtins) en build/sysroot")]
 llvm-libc:
     #!/usr/bin/env bash
     set -euo pipefail
     cd "{{root}}"
-    [[ -f llvm-project/libc/CMakeLists.txt ]] || { echo "sin LLVM — corré 'just llvm-libc-fetch'" >&2; exit 1; }
-    # Los parches de midland-libc a LLVM libc (libc/patches/llvm, numerados; anexo C.15 del RFC 0001) van
-    # sobre una COPIA del fuente del commit fijado, no sobre el submódulo: el submódulo queda igual a su
-    # hash y lo pueden compartir varios checkouts (acá llvm-project es un enlace). La copia es un repo de
-    # git propio (build/llvm-libc-src), así cada parche se aplica en orden y se saltea si ya está, como
-    # patches/mesa en radv-midland. Si cambia el commit, la copia se rehace; si cambian los parches, vuelve
-    # a su commit base y se aplican todos (ninja recompila sólo lo que tocan).
-    src=build/llvm-libc-src
-    commit=$(git -C llvm-project rev-parse HEAD)
+    tar="build/dl/llvm-project-{{llvm_version}}.src.tar.xz"
+    [[ -f "$tar" ]] || { echo "sin LLVM — corré 'just llvm-fetch'" >&2; exit 1; }
+    [[ -f build/sysroot/include/linux/futex.h ]] || { echo "sin los headers del kernel — corré 'just kernel-headers'" >&2; exit 1; }
+    # Los parches de midlanx-libc a LLVM libc (libc/patches/llvm, numerados; anexo C.15 del RFC 0001) van sobre la
+    # copia extraída del tarball (build/llvm-src), que es un repo de git propio: cada parche se aplica en orden y se
+    # saltea si ya está. Si cambia la versión, la copia se rehace; si cambian los parches, vuelve a su commit base y
+    # se aplican todos (ninja recompila sólo lo que tocan). libc++ se compila de la misma copia (los parches sólo
+    # tocan libc/).
+    src=build/llvm-src
     sello="$(cat libc/patches/llvm/*.patch | sha256sum | cut -c1-64)"
-    if [[ "$(cat "$src/.midland-commit" 2>/dev/null)" != "$commit" ]]; then
-      echo "==> copia del fuente de LLVM en $commit → $src"
-      rm -rf "$src"; mkdir -p "$src"
-      git -C llvm-project archive "$commit" libc runtimes cmake llvm/cmake llvm/utils/lit llvm/utils/llvm-lit \
-        third-party compiler-rt | tar -x -C "$src"
+    if [[ "$(cat "$src/.midlanx-llvm" 2>/dev/null)" != "{{llvm_sha256}}" ]]; then
+      echo "==> LLVM {{llvm_version}} del tarball → $src"
+      rm -rf -- "${src:?}"; mkdir -p "$src"
+      p="llvm-project-{{llvm_version}}.src"
+      tar -xJf "$tar" -C "$src" --strip-components=1 \
+        "$p/libc" "$p/runtimes" "$p/cmake" "$p/llvm/cmake" "$p/llvm/utils/lit" "$p/llvm/utils/llvm-lit" \
+        "$p/third-party" "$p/compiler-rt" "$p/libcxx" "$p/libcxxabi" "$p/libunwind"
       git -C "$src" init -q
       git -C "$src" add -A
-      git -C "$src" -c user.name=midland -c user.email=midland@localhost commit -q -m "llvm-project $commit"
-      echo "$commit" > "$src/.midland-commit"
+      git -C "$src" -c user.name=midlanx -c user.email=midlanx@localhost commit -q -m "llvm-project {{llvm_version}}"
+      echo "{{llvm_sha256}}" > "$src/.midlanx-llvm"
     fi
-    if [[ "$(cat "$src/.midland-sello" 2>/dev/null)" != "$sello" ]]; then
-      git -C "$src" checkout -q -- . && git -C "$src" clean -fdq -e .midland-commit
+    if [[ "$(cat "$src/.midlanx-sello" 2>/dev/null)" != "$sello" ]]; then
+      git -C "$src" checkout -q -- . && git -C "$src" clean -fdq -e .midlanx-llvm
     fi
     for p in libc/patches/llvm/*.patch; do
       if git -C "$src" apply --reverse --check "$PWD/$p" 2>/dev/null; then continue; fi
-      git -C "$src" apply "$PWD/$p" || { echo "FALLA: no aplica $p sobre LLVM $commit" >&2; exit 1; }
+      git -C "$src" apply "$PWD/$p" || { echo "FALLA: no aplica $p sobre LLVM {{llvm_version}}" >&2; exit 1; }
       echo "==> aplicado $p"
     done
-    echo "$sello" > "$src/.midland-sello"
+    echo "$sello" > "$src/.midlanx-sello"
     b=build/llvm-libc
-    # Un build configurado antes sobre llvm-project/runtimes (sin los parches): cmake no deja cambiarle el
+    # Un build configurado antes sobre otro fuente (otra copia de LLVM): cmake no deja cambiarle el
     # fuente, así que se empieza de nuevo.
     if [[ -f "$b/CMakeCache.txt" ]] && ! grep -q "^CMAKE_HOME_DIRECTORY:INTERNAL=$PWD/$src/runtimes$" "$b/CMakeCache.txt"; then
       echo "==> $b estaba configurado sobre otro fuente: se borra y se configura sobre $src"
@@ -124,29 +155,24 @@ llvm-libc:
     # usa en <format>). El build de libc ya los configura; acá se compilan y se copian al sysroot.
     ninja -C "$b" clang_rt.builtins-x86_64
     cp "$b/compiler-rt/lib/linux/libclang_rt.builtins-x86_64.a" "{{root}}/build/sysroot/lib/"
-    # Headers de la UAPI del kernel fijado (linux/futex.h, asm/unistd.h…): los pide LLVM libc
-    # y los pide la parte C23. Kbuild fuera del árbol, el submódulo queda intacto.
-    [[ -f "{{kernel}}/Makefile" ]] || { echo "FALLA: no está el kernel fijado en {{kernel}} (core/uapi del árbol, con su submódulo linux): corré 'just kernel' en core/uapi" >&2; exit 1; }
-    make -s -C "{{kernel}}" O="{{root}}/build/kernel-headers" ARCH=x86_64 headers_install \
-      INSTALL_HDR_PATH="{{root}}/build/sysroot"
 
 # libc++, libc++abi y libunwind de LLVM sobre LLVM libc + la parte C23 (nada de libstdc++ ni
 # libgcc_s de GNU). Estáticas: LLVM libc no soporta linking dinámico. Hardening "fast" de libc++.
 # Threads: backend externo (libc/include/__external_threading), porque pthread_t de LLVM libc es
 # un struct y el backend pthread de libc++ lo trata como escalar.
 # Requiere 'just llvm-libc' y los overlays de libc/include (fuente, no hace falta compilar libc/).
-[doc("Compila libc++, libc++abi y libunwind sobre la libc de MidlandUI")]
+[doc("Compila libc++, libc++abi y libunwind sobre la libc de Midland")]
 libcxx:
     #!/usr/bin/env bash
     set -euo pipefail
     cd "{{root}}"
     s="$PWD/build/sysroot"
-    [[ -f "$s/lib/libc.a" ]] || { echo "sin LLVM libc — corré 'just llvm-libc'" >&2; exit 1; }
+    [[ -f "$s/lib/libc.a" && -f build/llvm-src/runtimes/CMakeLists.txt ]] || { echo "sin LLVM libc — corré 'just llvm-libc'" >&2; exit 1; }
     t=x86_64-unknown-linux-llvm
     flags="-nostdinc -I$PWD/libc/include -isystem$s/include -idirafter$(clang -print-resource-dir)/include"
     b=build/libcxx
     if [[ ! -f "$b/build.ninja" ]]; then
-      cmake -S llvm-project/runtimes -B "$b" -G Ninja \
+      cmake -S build/llvm-src/runtimes -B "$b" -G Ninja \
         -DLLVM_ENABLE_RUNTIMES="libcxx;libcxxabi;libunwind" \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$s" \
         -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_ASM_COMPILER=clang \
@@ -165,7 +191,7 @@ libcxx:
     fi
     ninja -C "$b" install-unwind install-cxxabi install-cxx
 
-# Cross file de Meson para todo lo que se compila contra la libc de MidlandUI (libc/ y Mesa):
+# Cross file de Meson para todo lo que se compila contra la libc de Midland (libc/ y Mesa):
 # headers de libc++, overlays de libc/include, LLVM libc y UAPI del kernel; nada del host.
 [private]
 _cross:
@@ -198,8 +224,7 @@ _cross:
 
 # Compila la parte C23 (libc/, Meson) contra LLVM libc, corre sus tests y verifica que los
 # binarios no tocan glibc: estáticos, sin PT_INTERP ni PT_DYNAMIC, sin NEEDED.
-# libc/rt (Rust) trae midland-uapi por git (core/uapi, rama feat/poc); en el árbol ~/midland2, el [patch] de
-# ~/midland2/.cargo/config.toml lo toma de la carpeta core/uapi. Ya no hace falta generarlo antes.
+# libc/rt (Rust) trae midland-uapi de crates.io, sólo con su feature alloc.
 [doc("Compila la parte C23 (libc/), corre sus tests y verifica que los binarios sean estáticos")]
 libc: _cross
     #!/usr/bin/env bash
@@ -208,7 +233,8 @@ libc: _cross
     s="$PWD/build/sysroot"
     [[ -f "$s/lib/libc.a" ]] || { echo "sin LLVM libc — corré 'just llvm-libc'" >&2; exit 1; }
     b=build/libc
-    [[ -f "$b/build.ninja" ]] || meson setup "$b" libc --cross-file build/midland.ini -Dsysroot="$s"
+    [[ -f build/llvm-src/libc/CMakeLists.txt ]] || { echo "sin el fuente de LLVM — corré 'just llvm-libc'" >&2; exit 1; }
+    [[ -f "$b/build.ninja" ]] || meson setup "$b" libc --cross-file build/midland.ini -Dsysroot="$s" -Dllvm_src="$PWD/build/llvm-src"
     meson test -C "$b" --print-errorlogs
     fail=0
     for bin in $(find "$b" -maxdepth 1 -type f -executable); do
@@ -376,13 +402,13 @@ vk-render-core ui_build:
     done
     echo "vk-render-core: OK (el PNG de referencia en 3 de 3)"
 
-# Swift (el toolchain, el runtime, el puente Swift–Rust, swift-exec y sus pruebas) vive en core/swift desde el
-# 2026-12-02: allá, `just swift-runtime` y `just swift-exec-test`. check-isla, arriba, sigue acá: es el contrato
-# de la isla de la libc, y core/swift, los frameworks y las apps lo llaman con `just --justfile <core/libc>/justfile`.
+# Swift (el toolchain, el runtime, el puente Swift–Rust, swift-exec y sus pruebas) vive en su propio repo desde el
+# 2026-12-02. check-isla, arriba, sigue acá: es el contrato de la isla de la libc, y lo que se enlaza con ella lo
+# llama con `just --justfile <libc>/justfile check-isla <binario>`.
 
-# La suite de core/libc: la libc y sus datos por hilo y las reglas duras. Lo de los otros repos de core (Swift, en
-# core/swift) corre en su suite. Lo que no puede correr en el entorno sale SKIP (77), nunca OK.
-[doc("La suite de core/libc: libc y check (build/suite.txt)")]
+# La suite de midlanx-libc: la libc y sus datos por hilo y las reglas duras. Lo que no puede correr en el entorno
+# sale SKIP (77), nunca OK.
+[doc("La suite de midlanx-libc: libc y check (build/suite.txt)")]
 suite:
     #!/usr/bin/env bash
     set -uo pipefail
@@ -400,7 +426,7 @@ suite:
       elif (( rc == 77 )); then resumen+=("SKIP   $n")
       else resumen+=("FALLA  $n (rc $rc)"); fallas=$((fallas + 1)); fi
     }
-    echo "# just suite (core/libc), $(date -Is), HEAD $(git rev-parse --short HEAD), $(whoami)"
+    echo "# just suite (midlanx/libc), $(date -Is), HEAD $(git rev-parse --short HEAD), $(whoami)"
     paso "just libc" just libc
     for n in 1 2 3 4 5 6 7 8; do paso "tsd $n" timeout 30 build/libc/tsd "$n"; done
     paso "just check" just check
@@ -410,57 +436,32 @@ suite:
     (( fallas == 0 ))
 
 # ─────────────────────────────────────────────────────────────
-# Lo común a los repos de core: las reglas duras, el toolchain igual en todo el árbol y el Cargo.lock.
+# Lo común a los repos de midlanx: las reglas duras y el toolchain igual al de core-generator.
 # ─────────────────────────────────────────────────────────────
 
-# Corre todas las verificaciones de reglas duras, y que el toolchain y el target sean los de core/uapi.
-check: check-no-libc check-no-gnu-target check-igual-al-arbol
+# Corre todas las verificaciones de reglas duras, y que el toolchain y el target sean los de core-generator.
+check: check-no-libc check-no-gnu-target check-igual-al-generador
     @echo "==> reglas duras OK"
 
-# rust-toolchain.toml y el target propio (targets/x86_64-unknown-linux-midland.json) son copias en cada repo:
-# un enlace a otro repo se rompe en silencio (el PoC de estructura vio a rustup caer a stable sin avisar). La
-# fuente es core/uapi; esto falla si la copia de este repo es distinta. Fuera del árbol no puede comparar: falla.
-[doc("Que rust-toolchain.toml y el target propio sean iguales a los de core/uapi")]
-check-igual-al-arbol:
+# rust-toolchain.toml y el target propio (targets/x86_64-unknown-linux-midland.json) son copias en cada repo: un
+# enlace a otro repo se rompe en silencio (el PoC de estructura vio a rustup caer a stable sin avisar). La fuente es
+# midlanx/core-generator; esto falla si la copia de este repo es distinta, o si no hay un clon de core-generator al
+# lado para comparar.
+[doc("Que rust-toolchain.toml y el target propio sean iguales a los de core-generator")]
+check-igual-al-generador:
     #!/usr/bin/env bash
     set -euo pipefail
     cd "{{root}}"
-    u="{{arbol}}/core/uapi"
-    [[ -f "$u/rust-toolchain.toml" ]] || { echo "FALLA: no está core/uapi en el árbol ($u): no se pudo comparar el toolchain" >&2; exit 1; }
+    u="{{generador}}"
+    [[ -f "$u/rust-toolchain.toml" ]] || { echo "FALLA: no hay un clon de core-generator en $u: no se pudo comparar el toolchain" >&2; exit 1; }
     fail=0
     for par in "rust-toolchain.toml rust-toolchain.toml" \
-               "targets/x86_64-unknown-linux-midland.json generator/targets/x86_64-unknown-linux-midland.json"; do
+               "targets/x86_64-unknown-linux-midland.json uapi/targets/x86_64-unknown-linux-midland.json"; do
       set -- $par
-      if [[ "$(realpath "$1")" == "$(realpath "$u/$2")" ]]; then echo "    $1: es la fuente (core/uapi)"; continue; fi
-      if cmp -s "$1" "$u/$2"; then echo "    $1: igual a core/uapi/$2"
-      else echo "FALLA: $1 no es igual a core/uapi/$2" >&2; diff "$u/$2" "$1" >&2 || true; fail=1; fi
+      if cmp -s "$1" "$u/$2"; then echo "    $1: igual a core-generator/$2"
+      else echo "FALLA: $1 no es igual a core-generator/$2" >&2; diff "$u/$2" "$1" >&2 || true; fail=1; fi
     done
     exit $fail
-
-# El Cargo.lock que se commitea es el de GitLab. En el árbol, el [patch] de ~/midland2/.cargo/config.toml lo
-# reescribe (saca las líneas `source` de los crates parchados): esto lo regenera con cargo corriendo desde
-# `/`, fuera del árbol (cargo busca su config subiendo desde el directorio actual, no desde el manifiesto), así
-# que resuelve contra https://gitlab.com/midland2/…, y después verifica que resuelva con --locked.
-[doc("Regenera el Cargo.lock contra GitLab (sin el [patch] del árbol) y lo verifica con --locked")]
-lock:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    export PATH="$HOME/.cargo/bin:$PATH" CARGO_NET_GIT_FETCH_WITH_CLI=true
-    # Desde `/`, rustup no ve el rust-toolchain.toml del repo: se le pasa el canal explícito.
-    export RUSTUP_TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"/\1/p' "{{root}}/rust-toolchain.toml")
-    cd /
-    for m in Cargo.toml libc/rt/Cargo.toml; do
-      man="{{root}}/$m"; lk="$(dirname "$man")/Cargo.lock"
-      echo "==> $m"
-      # Sólo se mueven los crates de midland2 (al último commit de su rama); lo de crates.io queda como está.
-      git -C "{{root}}" checkout -q -- "${lk#{{root}}/}" 2>/dev/null || true
-      ps=$(cargo metadata --manifest-path "$man" --format-version 1 2>/dev/null \
-           | python3 -c 'import json,sys; print(" ".join(sorted({"-p "+p["name"] for p in json.load(sys.stdin)["packages"] if (p.get("source") or "").startswith("git+https://gitlab.com/midland2/")})))')
-      if [[ -n "$ps" ]]; then cargo update --manifest-path "$man" --quiet $ps; else cargo generate-lockfile --manifest-path "$man" --quiet; fi
-      cargo metadata --manifest-path "$man" --locked --format-version 1 >/dev/null
-      grep -A2 '^name = "midland-' "$lk" | grep '^source = "git+https://gitlab.com/midland2/' | sort -u | sed 's/^/    /' \
-        || echo "    (sin dependencias de midland2)"
-    done
 
 # Regla 1 — ninguna dependencia puede arrastrar libc, ni transitivamente.
 check-no-libc:
@@ -485,16 +486,8 @@ check-no-libc:
     # fuente, no un binario de Midland. Pueden compilar para el target -gnu del host (CLAUDE.md: "El
     # host compila; el resultado no usa nada del host"). Cada una, con su porqué. El check la
     # imprime en cada corrida y verifica que ningún workspace de Midland dependa de ella.
-    declare -A host_tools=(
-      # El backend del generador de UAPI: lee el IR (JSON) y escribe el crate midland-uapi
-      # (build/midland-ui/midland-uapi) y su oráculo. Lo generado es no_std y no depende de él.
-      [generator/backend-rust]="genera midland-uapi (fuente Rust); corre en el host"
-      # Las pruebas con Miri y loom de la lógica pura del malloc de Midland (RFC 0004 §6, paso 4;
-      # aprobado por William, 2026-11-20: "si instala ambas herramientas. desde que gnu no entre al
-      # binario estoy ok"). Compila los módulos de rust/midland-alloc para el host; loom arrastra el
-      # crate libc del host. Nada de esto entra en un binario: el allocator no depende de este crate.
-      [tools/malloc-logica]="prueba con Miri y loom la cola y las corridas del malloc; corre en el host"
-    )
+    # Hoy ninguna en este repo.
+    declare -A host_tools=()
     fails=0
     declare -A trees=()
     for w in $(printf '%s\n' "${!roots[@]}" | sort); do
@@ -508,10 +501,9 @@ check-no-libc:
       else echo "FALLA: no se pudo leer build.target de $rel: $cfg" >&2; exit 1; fi
       echo "==> $rel (target: $(basename "$tgt" .json))"
       before=$fails
-      # Si cargo falla, el check FALLA: un chequeo que no corre no aprueba. Sin --locked: en el árbol, el [patch]
-      # de ~/midland2/.cargo/config.toml reescribe el Cargo.lock (lo audita lo local, que es lo que se va a
-      # commitear), y el lock de GitLab lo verifica `just lock`.
-      if ! tree=$(cd "$w" && RUSTC_BOOTSTRAP=1 cargo tree --offline --workspace -e normal,build --prefix none 2>&1); then
+      # Si cargo falla, el check FALLA: un chequeo que no corre no aprueba. Con --locked: el Cargo.lock commiteado
+      # es el que se audita.
+      if ! tree=$(cd "$w" && RUSTC_BOOTSTRAP=1 cargo tree --locked --workspace -e normal,build --prefix none 2>&1); then
         echo "FALLA: cargo tree no pudo correr en $rel; no se pudo auditar:" >&2; echo "$tree" | sed 's/^/    /' >&2
         fails=$((fails + 1)); continue
       fi
@@ -538,10 +530,9 @@ check-no-libc:
     # El agujero que deja la excepción: que algún workspace de Midland enlace un crate de una
     # herramienta del host. Sus paquetes no pueden aparecer en ningún otro árbol.
     for t in "${!host_tools[@]}"; do
-      # El mapa es el mismo en los cinco repos de core: una herramienta que no es archivo de este repo se
-      # audita en el suyo.
+      # Una herramienta que no es archivo de este repo se audita en el suyo.
       if [[ -z "$(git ls-files -- "$t/Cargo.toml")" ]]; then
-        echo "    $t: herramienta del host de otro repo de core, no de este (se audita allá)"; continue
+        echo "    $t: herramienta del host de otro repo, no de este (se audita allá)"; continue
       fi
       [[ -n "${trees[$t]:-}" ]] || { echo "FALLA: la herramienta del host $t no está entre los workspaces auditados" >&2; fails=$((fails + 1)); continue; }
       pkgs=$(cd "$t" && cargo metadata --offline --locked --no-deps --format-version 1 \

@@ -11,45 +11,6 @@ dependencies = [
 
 [[package]]
 name = "midland-uapi"
-version = "0.0.0"
-source = "git+https://gitlab.com/midland2/core/uapi.git?branch=feat%2Fpoc#02ec9e8f37c7a8b72e38df4d4964e130f1ca785b"
-
-[[patch.unused]]
-name = "midland-ui-rs"
-version = "0.0.0"
-
-[[patch.unused]]
-name = "compositor"
-version = "0.0.0"
-
-[[patch.unused]]
-name = "midland-input"
-version = "0.0.0"
-
-[[patch.unused]]
-name = "midland-wayland"
-version = "0.0.0"
-
-[[patch.unused]]
-name = "midland-vk"
-version = "0.0.0"
-
-[[patch.unused]]
-name = "midland-alloc"
-version = "0.0.0"
-
-[[patch.unused]]
-name = "midland-kernel"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "midland-uapi"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "midland-swift-exec"
-version = "0.0.0"
-
-[[patch.unused]]
-name = "midland-rt"
-version = "0.0.0"
+version = "0.1.0-rc.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b840110c05e01153d8c8682f2948fac5aefd07b281db1aac5edba1294079f18"

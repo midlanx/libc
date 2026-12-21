@@ -1,4 +1,0 @@
-module MidlandBridge {
-  header "midland_bridge.h"
-  export *
-}

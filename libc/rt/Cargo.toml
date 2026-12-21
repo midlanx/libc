@@ -35,8 +35,8 @@ vivo-bytes = ["alloc"]
 medir-sin-huge = ["alloc"]
 
 [dependencies]
-# midland-uapi (core/uapi, por git; en el árbol ~/midland2, de la carpeta): sólo con la feature `alloc`, que hace sus syscalls por midland-uapi.
-midland-uapi = { git = "https://gitlab.com/midland2/core/uapi.git", branch = "feat/poc", optional = true }
+# midland-uapi (de crates.io, lo genera midlanx/core-generator): sólo con la feature `alloc`, que hace sus syscalls por midland-uapi.
+midland-uapi = { version = "0.1.0-rc.1", optional = true }
 
 [profile.release]
 panic = "abort"
