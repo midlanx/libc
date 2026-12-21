@@ -8,6 +8,10 @@
 // u8 type; char name[]; }, que tienen el mismo layout que el struct dirent de LLVM libc: readdir
 // devuelve un puntero adentro del buffer, como hacen musl y glibc. Vale hasta la próxima llamada
 // a readdir sobre el mismo DIR.
+//
+// linux_dirent64 NO es UAPI (include/linux/dirent.h del kernel no se instala): no hay header contra el que compararlo.
+// Lo que lo verifica es tests/dirent.c, que lee directorios de verdad contra el kernel real, y los static_assert de
+// abajo contra el struct dirent de LLVM.
 
 #include <dirent.h>
 #include <errno.h>

@@ -11,7 +11,8 @@
 typedef unsigned int id_t;
 #endif
 
-// Valores de Linux (include/uapi/linux/resource.h).
+// Copia de PRIO_* de <linux/resource.h>, que no se puede incluir: redefine struct rlimit (el de LLVM libc, medido:
+// "redefinition of 'rlimit'"). libc/tests/uapi_copias.c la compara con el header del kernel en un TU aparte.
 #define PRIO_PROCESS 0
 #define PRIO_PGRP 1
 #define PRIO_USER 2

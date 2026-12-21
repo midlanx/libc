@@ -10,7 +10,8 @@
 #include_next <dirent.h>
 #pragma clang diagnostic pop
 
-// Tipos de entrada (d_type), los de include/linux/fs_types.h del kernel.
+// Tipos de entrada (d_type), los de include/linux/fs_dirent.h del kernel
+// (el d_type de getdents64; ABI, no cambian). libc/tests/uapi_fuente.c los compara con ese archivo.
 #define DT_UNKNOWN 0
 #define DT_FIFO 1
 #define DT_CHR 2

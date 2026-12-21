@@ -12,30 +12,13 @@
 #include <sched.h>
 #include <unistd.h>
 
+#include <asm/param.h>
+#include <linux/sysinfo.h>
 #include <sys/auxv.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
 
 #include "internal/syscall_ret.h"
-
-// Prefijo de struct sysinfo de Linux (include/uapi/linux/sysinfo.h, x86_64): sólo lo que
-// usamos, con el layout exacto hasta mem_unit.
-struct midland_sysinfo {
-  long uptime;
-  unsigned long loads[3];
-  unsigned long totalram;
-  unsigned long freeram;
-  unsigned long sharedram;
-  unsigned long bufferram;
-  unsigned long totalswap;
-  unsigned long freeswap;
-  unsigned short procs;
-  unsigned short pad;
-  unsigned long totalhigh;
-  unsigned long freehigh;
-  unsigned int mem_unit;
-  char reserved[256];  // holgura: el kernel puede crecer la struct sin romper el buffer
-};
 
 static long page_size(void) {
   unsigned long p = getauxval(AT_PAGESZ);
@@ -44,7 +27,7 @@ static long page_size(void) {
 
 // Páginas de RAM: totalram/freeram vienen en unidades de mem_unit bytes (casi siempre 1).
 static long mem_pages(bool total) {
-  struct midland_sysinfo si;
+  struct sysinfo si;  // la del UAPI (linux/sysinfo.h): sin copia del layout
   if (midland_syscall(SYS_sysinfo, (long)&si, 0, 0, 0, 0, 0) < 0)
     return -1;
   unsigned long units = total ? si.totalram : si.freeram;
@@ -70,7 +53,7 @@ long sysconf(int name) {
   case _SC_PAGESIZE:
     return page_size();
   case _SC_CLK_TCK:
-    return 100;  // USER_HZ de Linux x86_64 es 100 y es ABI fijo hacia userspace
+    return __USER_HZ;  // USER_HZ del UAPI (asm/param.h): ABI fijo hacia userspace
   case _SC_OPEN_MAX: {
     struct rlimit rl;
     if (getrlimit(RLIMIT_NOFILE, &rl) < 0)

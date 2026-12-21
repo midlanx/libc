@@ -7,6 +7,7 @@
 #include <signal.h>
 #include <sys/syscall.h>
 
+#include "internal/kernel_abi.h"
 #include "internal/syscall_ret.h"
 
 int sigismember(const sigset_t *set, int signo) {
@@ -19,8 +20,8 @@ int sigismember(const sigset_t *set, int signo) {
   return (int)((set->__signals[bit / bits] >> (bit % bits)) & 1UL);
 }
 
-// El kernel espera el tamaño de su sigset (8), no el de sigset_t. rt_sigsuspend nunca vuelve con
+// El kernel espera el tamaño de su sigset (MIDLAND_KERNEL_SIGSETSIZE), no el de sigset_t. rt_sigsuspend nunca vuelve con
 // éxito: el resultado es siempre -1 con EINTR (una vez corrido el handler).
 int sigsuspend(const sigset_t *mask) {
-  return (int)midland_syscall(SYS_rt_sigsuspend, (long)mask, 8, 0, 0, 0, 0);
+  return (int)midland_syscall(SYS_rt_sigsuspend, (long)mask, MIDLAND_KERNEL_SIGSETSIZE, 0, 0, 0, 0);
 }

@@ -6,10 +6,11 @@
 #include <errno.h>
 
 #include "arch/x86_64/syscall.h"
+#include "internal/kernel_abi.h"
 
-// El kernel nunca devuelve como éxito un valor entre -4095 y -1.
+// El kernel nunca devuelve como éxito un valor entre -MAX_ERRNO y -1.
 static inline long midland_syscall_ret(long r) {
-  if ((unsigned long)r > -4096UL) {
+  if ((unsigned long)r >= -(unsigned long)MIDLAND_MAX_ERRNO) {
     errno = (int)-r;
     return -1;
   }

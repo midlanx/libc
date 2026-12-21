@@ -7,11 +7,11 @@
 use crate::hilos::{self, PthreadT};
 use crate::sys;
 use core::ffi::c_void;
+use midland_uapi::{consts, raw, types::__kernel_timespec};
 
-const ESRCH: i32 = 3;
-const EINVAL: i32 = 22;
-const SYS_CLOCK_GETRES: usize = 229;
-const NSIG: i32 = 64;
+const ESRCH: i32 = consts::ESRCH as i32;
+const EINVAL: i32 = consts::EINVAL as i32;
+use crate::abi::{self, NSIG};
 
 unsafe extern "C" {
     fn __midland_llvm_pthread_kill(t: PthreadT, sig: i32) -> i32;
@@ -47,9 +47,8 @@ pub extern "C" fn pthread_kill(t: PthreadT, sig: i32) -> i32 {
         Ok(x) => x,
         Err(e) => return e,
     };
-    let pid = unsafe { sys::sc(sys::SYS_GETPID, 0, 0, 0, 0, 0, 0) };
-    let r = unsafe { sys::sc(sys::SYS_TGKILL, pid as usize, tid as usize, sig as usize, 0, 0, 0) };
-    if (-4095..0).contains(&r) { -r as i32 } else { 0 }
+    let pid = unsafe { raw::getpid() } as i32;
+    sys::errno_de(unsafe { raw::tgkill(pid, tid, sig) })
 }
 
 #[unsafe(no_mangle)]
@@ -61,10 +60,9 @@ pub unsafe extern "C" fn pthread_getcpuclockid(t: PthreadT, clockid: *mut i32) -
         Ok(x) => x,
         Err(e) => return e,
     };
-    // MAKE_THREAD_CPUCLOCK(tid, CPUCLOCK_SCHED) = (~tid << 3) | 6 (include/linux/posix-timers.h).
-    let cid = ((!(tid as u32)) << 3 | 6) as i32;
-    let mut res = [0i64; 2];
-    let r = unsafe { sys::sc(SYS_CLOCK_GETRES, cid as usize, res.as_mut_ptr() as usize, 0, 0, 0, 0) };
+    let cid = abi::thread_cpuclock_sched(tid);
+    let mut res = __kernel_timespec { tv_sec: 0, tv_nsec: 0 };
+    let r = unsafe { raw::clock_getres(cid, &mut res) };
     if r < 0 {
         return if r == -(EINVAL as isize) { ESRCH } else { -r as i32 };
     }

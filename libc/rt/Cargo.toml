@@ -11,6 +11,10 @@ publish = false
 path = "src/lib.rs"
 crate-type = ["staticlib"]
 
+[dependencies]
+# La UAPI del kernel fijado (syscalls, constantes, tipos): la isla no copia nada de ella. Sin dependencias, no_std.
+midland-uapi = "=0.1.0-rc.2"
+
 [features]
 # El control de la parte 10 de libc/tests/tsd.c (meson: tsd_control_q1): deshace SÓLO el arreglo Q1 de
 # ensure_registered (la salida temprana con cxx_drained o in_exit), que es lo que faltaba en el v1. Con

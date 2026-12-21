@@ -4,12 +4,13 @@
 //! __owner}`), mismos errores: `EDEADLK` si el dueño vuelve a tomarlo, `EPERM` si otro lo suelta,
 //! `EBUSY` en trylock y en destroy de uno tomado.
 use crate::sys;
+use midland_uapi::consts;
 use core::sync::atomic::{AtomicI32, AtomicU8, Ordering};
 
-const EBUSY: i32 = 16;
-const EDEADLK: i32 = 35;
-const EPERM: i32 = 1;
-const EINVAL: i32 = 22;
+const EBUSY: i32 = consts::EBUSY as i32;
+const EDEADLK: i32 = consts::EDEADLK as i32;
+const EPERM: i32 = consts::EPERM as i32;
+const EINVAL: i32 = consts::EINVAL as i32;
 
 #[repr(C)]
 pub struct Spin {

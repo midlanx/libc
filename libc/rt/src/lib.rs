@@ -38,6 +38,7 @@
 #![no_std]
 #![feature(thread_local)]
 
+mod abi;
 mod hilos;
 mod otros;
 mod rwlock;
@@ -47,6 +48,7 @@ mod spin;
 mod sys;
 
 use core::ffi::c_void;
+use midland_uapi::consts;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 
 /// `_POSIX_THREAD_KEYS_MAX`, el mínimo de POSIX: el TLS de cada thread queda chico (128 × 16 B).
@@ -57,9 +59,9 @@ const ITERATIONS: usize = 4;
 /// Tope de vueltas del fin de hilo, contra destructores que se vuelven a registrar para siempre.
 const MAX_RUNS: u32 = 64;
 
-const EINVAL: i32 = 22;
-const EAGAIN: i32 = 11;
-const ENOMEM: i32 = 12;
+const EINVAL: i32 = consts::EINVAL as i32;
+const EAGAIN: i32 = consts::EAGAIN as i32;
+const ENOMEM: i32 = consts::ENOMEM as i32;
 // Los valores de C11 en el header de LLVM libc (threads.h): thrd_success no es 0.
 const THRD_SUCCESS: i32 = 4;
 const THRD_ERROR: i32 = 6;

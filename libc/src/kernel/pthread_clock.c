@@ -1,7 +1,8 @@
 // pthread_getcpuclockid: el reloj de CPU de un thread.
 //
 // El kernel codifica el reloj de CPU por thread como MAKE_THREAD_CPUCLOCK(tid, CPUCLOCK_SCHED)
-// = (~tid << 3) | 6 (include/linux/posix-timers.h), así que alcanza con saber el tid.
+// = ((~tid) << 3) | CPUCLOCK_SCHED | CPUCLOCK_PERTHREAD_MASK = (~tid << 3) | 6 (include/linux/posix-timers.h; los valores
+// están en internal/kernel_abi.h y los verifica uapi_fuente), así que alcanza con saber el tid.
 //
 // Decisión: el tid de un pthread_t arbitrario. En LLVM libc 22.1.8 pthread_t es { void *attrib }
 // y apunta a un ThreadAttributes C++ interno (src/__support/threads/thread.h) sin API para
@@ -17,6 +18,7 @@
 #include <sys/syscall.h>
 #include <time.h>
 
+#include "internal/kernel_abi.h"
 #include "internal/syscall_ret.h"
 
 #ifndef __x86_64__
@@ -28,7 +30,7 @@
 enum { TID_OFFSET_IN_THREAD_ATTRIBUTES = 52 };
 
 static clockid_t thread_cpuclock(int tid) {
-  return (clockid_t)((~(unsigned int)tid << 3) | 6U);
+  return (clockid_t)((~(unsigned int)tid << 3) | MIDLAND_CPUCLOCK_SCHED | MIDLAND_CPUCLOCK_PERTHREAD_MASK);
 }
 
 // La pública está en libc/rt (Rust, src/otros.rs): con un handle de un hilo de Midland actúa sobre

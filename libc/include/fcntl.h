@@ -1,5 +1,5 @@
-// Overlay sobre el <fcntl.h> de LLVM libc: agrega F_DUPFD_CLOEXEC, F_SETPIPE_SZ y F_GETPIPE_SZ, los
-// sellos de memfd y posix_fallocate.
+// Overlay sobre el <fcntl.h> de LLVM libc: agrega lo de Linux que le falta (F_DUPFD_CLOEXEC, F_*PIPE_SZ, los
+// sellos de memfd, POSIX_FADV_*), todo del header del kernel, y posix_fadvise/posix_fallocate.
 #pragma once
 
 #pragma clang diagnostic push
@@ -7,34 +7,15 @@
 #include_next <fcntl.h>
 #pragma clang diagnostic pop
 
-// No se incluye <linux/fcntl.h>: redefine struct flock y F_GETLK de forma distinta a LLVM libc.
-// Estos valores son los de include/uapi/linux/fcntl.h (F_LINUX_SPECIFIC_BASE = 1024); el test
-// kernel_fcntl los usa de verdad contra el kernel.
-#ifndef F_DUPFD_CLOEXEC
-#define F_DUPFD_CLOEXEC 1030
-#endif
-// La capacidad de una pipe (glibc los da con _GNU_SOURCE). Los usa de verdad libc/tests/salida_swift.c.
-#ifndef F_SETPIPE_SZ
-#define F_SETPIPE_SZ 1031
-#define F_GETPIPE_SZ 1032
-#endif
-#ifndef F_ADD_SEALS
-#define F_ADD_SEALS 1033
-#define F_GET_SEALS 1034
-#define F_SEAL_SEAL 0x0001
-#define F_SEAL_SHRINK 0x0002
-#define F_SEAL_GROW 0x0004
-#define F_SEAL_WRITE 0x0008
-#define F_SEAL_FUTURE_WRITE 0x0010
-#define F_SEAL_EXEC 0x0020
-#endif
-
-#define POSIX_FADV_NORMAL 0
-#define POSIX_FADV_RANDOM 1
-#define POSIX_FADV_SEQUENTIAL 2
-#define POSIX_FADV_WILLNEED 3
-#define POSIX_FADV_DONTNEED 4
-#define POSIX_FADV_NOREUSE 5
+// F_DUPFD_CLOEXEC, F_SETPIPE_SZ, F_GETPIPE_SZ, F_ADD_SEALS, F_GET_SEALS y F_SEAL_* salen del header del kernel
+// (la UAPI es la única fuente; nada de copias a mano), igual que LOCK_SH/LOCK_EX/LOCK_NB/LOCK_UN (que vienen de
+// asm-generic/fcntl.h, incluido por éste). <linux/fcntl.h> convive con el de LLVM libc: antes se creía que
+// chocaba por struct flock, pero el fcntl.h de LLVM libc 22.1.8 no la declara, y las macros comunes (O_*, F_GETLK,
+// AT_*) son idénticas. Medido: un TU con <fcntl.h> y <linux/fcntl.h> en cualquier orden compila sin avisos en
+// C23 y en C++23 (libc/tests/uapi_includes.c y .cpp lo siguen midiendo).
+#include <linux/fcntl.h>
+// POSIX_FADV_*: linux/fadvise.h (con los valores por arquitectura: en x86_64 DONTNEED=4 y NOREUSE=5).
+#include <linux/fadvise.h>
 
 __BEGIN_C_DECLS
 

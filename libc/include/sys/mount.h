@@ -1,6 +1,8 @@
-// <sys/mount.h>: LLVM libc 22.1.8 no lo trae. Los MS_* salen del UAPI (<linux/mount.h>); MNT_* y
-// UMOUNT_NOFOLLOW no están en ese header (son de <linux/fs.h>/ABI de umount2), se definen acá con
-// los valores del kernel. mount/umount/umount2 están en src/kernel/mount.c.
+// <sys/mount.h>: LLVM libc 22.1.8 no lo trae. Los MS_* salen del UAPI (<linux/mount.h>). MNT_FORCE, MNT_DETACH,
+// MNT_EXPIRE y UMOUNT_NOFOLLOW NO tienen header UAPI (están en include/linux/fs.h del kernel, que no se instala):
+// quedan como copia, con los valores del kernel, y libc/tests/uapi_fuente.c los compara contra el fuente del kernel
+// fijado (falla si cambian; sale con 77 si no hay árbol del kernel). mount/umount/umount2 están en
+// src/kernel/mount.c.
 #pragma once
 
 #include <linux/mount.h>

@@ -15,7 +15,7 @@
 # - Los headers de la UAPI del kernel salen del kernel que fija midlanx/core-generator (el mismo commit que usa el
 #   generador del IR). Hoy, de un árbol del kernel local (`MIDLANX_LINUX`, por defecto el submódulo ir/linux de un
 #   clon de core-generator al lado de este); cuando el release de core-generator publique los headers, de ahí.
-# - libc/rt (la isla en Rust) no tiene dependencias: sólo core, con build-std.
+# - libc/rt (la isla en Rust) depende sólo de midland-uapi (la UAPI del kernel fijado) y de core, con build-std.
 #
 # Regla: acá no hay scripts .sh sueltos. Todo comando del proyecto vive en un justfile.
 
@@ -247,7 +247,7 @@ _cross:
 
 # Compila la parte C23 (libc/, Meson) contra LLVM libc, corre sus tests y verifica que los
 # binarios no tocan glibc: estáticos, sin PT_INTERP ni PT_DYNAMIC, sin NEEDED.
-# libc/rt (Rust) no tiene dependencias: sólo core, con build-std.
+# libc/rt (Rust) depende sólo de midland-uapi y de core, con build-std.
 [doc("Compila la parte C23 (libc/), corre sus tests y verifica que los binarios sean estáticos")]
 libc: _cross
     #!/usr/bin/env bash
@@ -258,7 +258,16 @@ libc: _cross
     b=build/libc
     [[ -f build/llvm-src/libc/CMakeLists.txt ]] || { echo "sin el fuente de LLVM — corré 'just llvm-libc'" >&2; exit 1; }
     [[ -f "$b/build.ninja" ]] || meson setup "$b" libc --cross-file build/midland.ini -Dsysroot="$s" -Dllvm_src="$PWD/build/llvm-src"
-    meson test -C "$b" --print-errorlogs
+    # El fuente del kernel fijado, para tests/uapi_fuente.c (lo que la libc copia y no tiene header UAPI). Sin árbol, el
+    # test sale con 77 (SKIP) y lo dice; con árbol, falla si una copia difiere.
+    k="{{kernel}}"
+    if [[ -f "$k/Makefile" ]]; then meson configure "$b" -Dkernel_src="$(realpath "$k")" >/dev/null
+    else echo "AVISO: sin árbol del kernel en $k (MIDLANX_LINUX): uapi_fuente queda SKIP" >&2; meson configure "$b" -Dkernel_src= >/dev/null; fi
+    # Meson cuenta un test SKIP (77) como éxito: `meson test` sale 0. Esta receta no: si algún test salió SKIP, termina
+    # con 77 después de correrlo todo y de revisar los binarios (regla 5: lo que no pudo correr no es OK), y `just
+    # suite` lo muestra como SKIP. Una falla real sigue siendo una falla (salida distinta de 77).
+    salida="$b/meson-test.txt"
+    meson test -C "$b" --print-errorlogs | tee "$salida"
     fail=0
     for bin in $(find "$b" -maxdepth 1 -type f -executable); do
       if readelf -lW "$bin" | grep -qE 'INTERP|DYNAMIC' || readelf -d "$bin" | grep -q NEEDED; then
@@ -267,7 +276,12 @@ libc: _cross
         echo "    ✓ $(basename "$bin"): estático, sin PT_INTERP, sin NEEDED ($(stat -c %s "$bin") bytes)"
       fi
     done
-    exit $fail
+    (( fail == 0 )) || exit 1
+    if skipped=$(grep -E '^ *[0-9]+/[0-9]+ .* SKIP ' "$salida"); then
+      echo "SKIP: $(echo "$skipped" | wc -l) test(s) de la libc no pudieron correr en este entorno (no es OK):" >&2
+      echo "$skipped" | sed 's/^/    /' >&2
+      exit 77
+    fi
 
 # El PoC de Mesa del stdio (spec del lock recursivo del FILE, fase 1): ¿radv pierde datos porque exit()
 # no vacía los FILE abiertos o porque fflush(NULL) no vacía todos? Core no tiene Mesa: se re-enlaza el
