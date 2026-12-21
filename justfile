@@ -263,7 +263,11 @@ libc: _cross
     k="{{kernel}}"
     if [[ -f "$k/Makefile" ]]; then meson configure "$b" -Dkernel_src="$(realpath "$k")" >/dev/null
     else echo "AVISO: sin árbol del kernel en $k (MIDLANX_LINUX): uapi_fuente queda SKIP" >&2; meson configure "$b" -Dkernel_src= >/dev/null; fi
-    meson test -C "$b" --print-errorlogs
+    # Meson cuenta un test SKIP (77) como éxito: `meson test` sale 0. Esta receta no: si algún test salió SKIP, termina
+    # con 77 después de correrlo todo y de revisar los binarios (regla 5: lo que no pudo correr no es OK), y `just
+    # suite` lo muestra como SKIP. Una falla real sigue siendo una falla (salida distinta de 77).
+    salida="$b/meson-test.txt"
+    meson test -C "$b" --print-errorlogs | tee "$salida"
     fail=0
     for bin in $(find "$b" -maxdepth 1 -type f -executable); do
       if readelf -lW "$bin" | grep -qE 'INTERP|DYNAMIC' || readelf -d "$bin" | grep -q NEEDED; then
@@ -272,7 +276,12 @@ libc: _cross
         echo "    ✓ $(basename "$bin"): estático, sin PT_INTERP, sin NEEDED ($(stat -c %s "$bin") bytes)"
       fi
     done
-    exit $fail
+    (( fail == 0 )) || exit 1
+    if skipped=$(grep -E '^ *[0-9]+/[0-9]+ .* SKIP ' "$salida"); then
+      echo "SKIP: $(echo "$skipped" | wc -l) test(s) de la libc no pudieron correr en este entorno (no es OK):" >&2
+      echo "$skipped" | sed 's/^/    /' >&2
+      exit 77
+    fi
 
 # El PoC de Mesa del stdio (spec del lock recursivo del FILE, fase 1): ¿radv pierde datos porque exit()
 # no vacía los FILE abiertos o porque fflush(NULL) no vacía todos? Core no tiene Mesa: se re-enlaza el
