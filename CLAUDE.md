@@ -44,16 +44,58 @@ macOS, que se actualizan con el sistema y no con cada app) está sin decidir. No
 - `build/libc/libmidland-c.a` (con la isla en Rust de `libc/rt`);
 - los **overlays de `libc/include`**: los consumidores los incluyen desde el fuente (`-I<libc>/libc/include`), antes
   que `build/sysroot/include`;
-- `check-isla`, el contrato de la isla: `just --justfile <libc>/justfile check-isla <binario>`.
+- `check-isla`, el contrato de la isla, en su propio archivo (`isla.just`, importado por el `justfile`) para que viaje
+  en el SDK: `just --justfile <isla.just> check-isla <binario>`.
 
 **Lo usan:** [midlanx/core](https://github.com/midlanx/core) (las pruebas que se enlazan con C), el runtime de
 Swift, y en GitLab todavía `frameworks/ui`, `frameworks/video`, `frameworks/audio`, `platform/compositor`,
 `platform/devtools` y las apps, por la ruta del árbol viejo (`~/midland2/core/libc`).
 
-**Pendiente:** publicar lo compilado en un GitHub Release (`midlanx-sysroot-<versión>.tar.zst`, con el sysroot,
-`libmidland-c.a`, los overlays y `check-isla`, y `SHA256SUMS`) desde el CD, para que los consumidores fijen una
-versión con su hash y no compilen ni clonen esto. En local, una variable con la ruta a un build propio haría lo que
-hacía el `[patch]` del árbol.
+## El SDK: lo que se publica
+
+**`just sdk`** arma `build/sdk/midlanx-sdk-<VERSION>-x86_64-linux.tar.zst` (3,7 MB) y su `SHA256SUMS`. Es lo que un
+proyecto usa para compilar contra la libc de Midland sin clonar este repo ni compilar LLVM. **Sólo Meson** (William,
+2026-12-20: "cmake esta prohibido en midland. si un tercero lo usa mal por el nosotros solo meson"): un cross file,
+nada de toolchain files de CMake. CMake se usa sólo adentro, porque LLVM no compila con otra cosa.
+
+```
+midlanx-sdk-<v>-x86_64-linux/
+  sysroot/include, sysroot/lib   LLVM libc, libc++, libunwind, builtins, headers del kernel, libmidland-c.a
+  overlays/                      los headers de libc/include (van antes que sysroot/include)
+  share/meson/midlanx-x86_64.ini el cross file, con rutas relativas a sí mismo (@DIRNAME@)
+  share/just/isla.just           check-isla
+  licenses/                      LLVM, los headers del kernel (con la Linux-syscall-note) y Midland
+  README.md
+```
+
+```bash
+meson setup build --cross-file <sdk>/share/meson/midlanx-x86_64.ini
+just --justfile <sdk>/share/just/isla.just check-isla build/<binario>
+```
+
+- **El compilador está fijado por la versión mayor**: el cross file pide `clang-23`, `clang++-23`, `llvm-ar-23` y
+  `llvm-strip-23` (los binarios con la versión en el nombre, como los instalan Fedora y apt.llvm.org); si no están,
+  Meson falla. Con ese mismo LLVM se compila todo acá (`llvm_cc` en el `justfile`). Un SDK sin el compilador fijado
+  dejaría el resultado a merced del clang de cada máquina (regla 3).
+- **El cross file usa `-nostdlibinc`**, no `-nostdinc` con `-idirafter` al directorio de recursos de clang: así no
+  lleva rutas del clang de quien lo arma, y los headers propios de clang (`stddef.h`…) siguen entrando.
+- **El orden de enlace del cross file es el contrato de la isla**: `libmidland-c.a` antes que libc++/libc++abi y que
+  `libc.a`. `-static -nostdlib`: sólo ejecutables estáticos (`shared_library()` no sirve).
+- **`libmidland-c.a` se rehace como archive normal**: Meson la arma como thin archive (con rutas a `build/libc`), que
+  copiado no enlaza. La receta falla si algún `.a` del SDK no empieza con `!<arch>`.
+- **Sin rutas del build adentro**: LLVM libc y libc++ se compilan con `-ffile-prefix-map=<clon>=/midlanx-libc`
+  (sin eso, `libc.a` y libc++ llevaban la ruta del clon, con el home de quien compila, por `__FILE__` y la
+  información de depuración). `just sdk` falla si algún archivo del SDK lleva la ruta del build.
+- **Reproducible, bit a bit**: el orden, los dueños y las fechas del tarball salen del commit
+  (`SOURCE_DATE_EPOCH`). Medido el 2026-12-20: el mismo commit compilado desde cero en dos directorios distintos da
+  el mismo sha256 del tarball.
+
+Medido el 2026-12-20: un proyecto Meson nuevo, con el SDK extraído en otro directorio, compila un programa en C
+(hilos, `getenv`, stdio, `<linux/futex.h>`) y otro en C++ (`std::thread`, excepciones, `thread_local`,
+`std::format`); los dos corren, salen estáticos (sin `PT_INTERP` ni `NEEDED`) y pasan `check-isla`.
+
+**Pendiente:** el CD que lo compila con el LLVM 23 de apt.llvm.org y lo publica en el GitHub Release `vX.Y.Z`, y que
+los consumidores (empezando por midlanx/core) lo bajen con la versión y el hash fijados.
 
 ## Comandos
 
@@ -72,6 +114,9 @@ just check-isla <binario>  # que las funciones de pthread_t de un binario sean l
 just suite                 # libc, sus datos por hilo y check (build/suite.txt)
 just check                 # reglas duras y toolchain igual al de core-generator
 
+# el SDK
+just sdk                   # build/sdk/midlanx-sdk-<VERSION>-x86_64-linux.tar.zst y SHA256SUMS
+
 # PoC contra un build de Mesa (su build/, sólo lectura): vk_render re-enlazado con esta libc
 just vk-render-core <build>   # y stdio-mesa-poc: ¿radv pierde datos del stdio al salir?
 ```
@@ -82,8 +127,8 @@ tests está en `libc/meson.build` y en `libc/src/<área>/meson.build`.
 **Después de tocar `libc/`:** además de `just libc`, re-enlazar radv (`just vk-render-core`) y comparar el PNG. La
 suite de la libc no recompila Mesa, y una vez un header de la libc rompió radv sin que nadie lo viera.
 
-Paquetes del host para compilar: `clang`, `lld`, `llvm` (llvm-ar, llvm-nm), `cmake`, `meson`, `ninja`, `make`,
-`curl`, `gpg` y `xz`; Rust con rustup. El host compila; el resultado no usa nada del host.
+Paquetes del host para compilar: clang, lld y llvm **23** con la versión en el nombre (`clang-23`, `llvm-ar-23`,
+`llvm-nm-23`…), `cmake` (sólo para LLVM), `meson`, `ninja`, `make`, `curl`, `gpg`, `xz` y `zstd`; Rust con rustup. El host compila; el resultado no usa nada del host.
 
 ## Reglas duras
 

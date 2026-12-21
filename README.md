@@ -16,8 +16,17 @@ just suite   # la libc, sus datos por hilo y las reglas duras
 Los headers del kernel se toman, por ahora, de un clon de core-generator al lado de este repo
 (`../core-generator/ir/linux`) o de `MIDLANX_LINUX=<árbol del kernel>`.
 
-Lo compilado queda en `build/sysroot` (crt, `libc.a`, libc++ y los headers) y `build/libc/libmidland-c.a`; los
-overlays de headers, en `libc/include`.
+## El SDK
+
+`just sdk` arma `midlanx-sdk-<versión>-x86_64-linux.tar.zst`: el sysroot, `libmidland-c.a`, los overlays de headers,
+un cross file de Meson y `check-isla`. Un proyecto en C o C++ con Meson compila contra la libc de Midland así:
+
+```bash
+meson setup build --cross-file midlanx-sdk-<versión>-x86_64-linux/share/meson/midlanx-x86_64.ini
+```
+
+Pide clang, lld y llvm 23 (`clang-23`, `llvm-ar-23`…) y nada más del host. Sólo ejecutables estáticos, y sólo Meson:
+CMake no tiene soporte en Midland.
 
 ## Cómo arranca Midland sin un círculo
 
