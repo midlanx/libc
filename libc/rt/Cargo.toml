@@ -16,27 +16,6 @@ crate-type = ["staticlib"]
 # ensure_registered (la salida temprana con cxx_drained o in_exit), que es lo que faltaba en el v1. Con
 # él, exit() se cuelga y la parte 10 tiene que dar COLGADO; si no, la parte 10 no prueba nada.
 control-q1 = []
-# RFC 0004 §4, punto 2: el prototipo del allocator (src/alloc), guiado por TCMalloc y el kernel moderno.
-# Fuera del build por defecto: `just alloc-midland` lo compila aparte, con sus propios símbolos
-# exportados (exports-alloc.txt), para medirlo contra Scudo. `alloc-por-cpu` indexa la caché por cpu_id
-# en vez de mm_cid (la comparación que pidió William).
-alloc = ["dep:midland-uapi"]
-alloc-por-cpu = ["alloc"]
-# Doc 31, SÓLO PARA MEDIR de dónde salen los ns (`just alloc-perfil`): cada una apaga una verificación del
-# free. Ningún build que se use las lleva; `alloc-medir` y `alloc-suite` las rechazan.
-medir-sin-vivo = ["alloc"]
-medir-sin-zona = ["alloc"]
-medir-sin-borde = ["alloc"]
-medir-sin-verif = ["medir-sin-vivo", "medir-sin-zona", "medir-sin-borde"]
-medir-vivo-sin-lock = ["alloc"]
-# Doc 31: el bitmap `vivo` con un byte por bloque, sin lock (una alternativa para William: ver arena.rs).
-vivo-bytes = ["alloc"]
-# Doc 31: la arena con MADV_NOHUGEPAGE en vez de MADV_HUGEPAGE (cuánto dan las huge pages).
-medir-sin-huge = ["alloc"]
-
-[dependencies]
-# midland-uapi (core/uapi, por git; en el árbol ~/midland2, de la carpeta): sólo con la feature `alloc`, que hace sus syscalls por midland-uapi.
-midland-uapi = { git = "https://gitlab.com/midland2/core/uapi.git", branch = "feat/poc", optional = true }
 
 [profile.release]
 panic = "abort"

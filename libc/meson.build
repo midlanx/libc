@@ -24,6 +24,10 @@ sysroot = get_option('sysroot')
 if sysroot == ''
   error('falta -Dsysroot: corré \'just libc\'')
 endif
+llvm_src = get_option('llvm_src')
+if llvm_src == ''
+  error('falta -Dllvm_src: corré \'just libc\'')
+endif
 
 inc = include_directories('include', 'src')
 
@@ -131,11 +135,11 @@ cxx = executable('cxx', 'tests/cxx.cpp', dependencies: libcxx, implicit_include_
   link_depends: sysroot_libs)
 test('cxx', cxx, suite: 'libc', timeout: 60)
 
-# Lo que la isla lee de la estructura privada de LLVM libc, contra el header de LLVM fijado
-# (libc/tests/llvm_layout.cpp): falla al compilar si una versión nueva lo mueve.
+# Lo que la isla lee de la estructura privada de LLVM libc, contra el header de LLVM fijado y parcheado, el mismo
+# fuente que se compiló en libc.a (libc/tests/llvm_layout.cpp): falla al compilar si una versión nueva lo mueve.
 llvm_layout = executable('llvm_layout', 'tests/llvm_layout.cpp', dependencies: libcxx,
   link_depends: sysroot_libs, implicit_include_directories: false,
-  cpp_args: ['-isystem' + meson.project_source_root() / '../llvm-project/libc',
+  cpp_args: ['-isystem' + llvm_src / 'libc',
              '-DLIBC_NAMESPACE=__llvm_libc_22_1_8_', '-DLIBC_FULL_BUILD'])
 test('llvm_layout', llvm_layout, suite: 'libc', timeout: 60)
 

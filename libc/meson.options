@@ -1,2 +1,4 @@
 option('sysroot', type: 'string', value: '',
   description: 'Sysroot de LLVM libc (headers, crt*.o, libc.a). Lo instala \'just llvm-libc\'.')
+option('llvm_src', type: 'string', value: '',
+  description: 'El fuente de LLVM fijado y parcheado (build/llvm-src): sus headers privados para tests/llvm_layout.cpp. Lo extrae \'just llvm-libc\'.')
