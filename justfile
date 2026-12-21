@@ -141,10 +141,15 @@ llvm-libc:
     done
     echo "$sello" > "$src/.midlanx-sello"
     b=build/llvm-libc
-    # Un build configurado antes sobre otro fuente (otra copia de LLVM): cmake no deja cambiarle el
-    # fuente, así que se empieza de nuevo.
-    if [[ -f "$b/CMakeCache.txt" ]] && ! grep -q "^CMAKE_HOME_DIRECTORY:INTERNAL=$PWD/$src/runtimes$" "$b/CMakeCache.txt"; then
-      echo "==> $b estaba configurado sobre otro fuente: se borra y se configura sobre $src"
+    # Las rutas del build no entran en lo compilado (__FILE__ de los asserts, la información de depuración): se
+    # reescriben a /midlanx-libc. Sin esto, libc.a y libc++ llevan la ruta del clon (la del home de quien compila)
+    # y el SDK cambia según dónde se compile.
+    pm="-ffile-prefix-map=$PWD=/midlanx-libc"
+    # Un build configurado antes sobre otro fuente (otra copia de LLVM) o sin el prefix map: cmake no deja cambiarle
+    # el fuente y no recompila por un cambio de flags en la caché, así que se empieza de nuevo.
+    if [[ -f "$b/CMakeCache.txt" ]] && { ! grep -q "^CMAKE_HOME_DIRECTORY:INTERNAL=$PWD/$src/runtimes$" "$b/CMakeCache.txt" \
+         || ! grep -qF -- "$pm" "$b/CMakeCache.txt"; }; then
+      echo "==> $b estaba configurado sobre otro fuente o con otros flags: se borra y se configura de nuevo"
       rm -rf "$b"
     fi
     if [[ ! -f "$b/build.ninja" ]]; then
@@ -157,6 +162,7 @@ llvm-libc:
         -DCOMPILER_RT_BUILD_MEMPROF=OFF -DCOMPILER_RT_BUILD_ORC=OFF -DCOMPILER_RT_BUILD_CTX_PROFILE=OFF \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_C_COMPILER={{cc}} -DCMAKE_CXX_COMPILER={{cxx}} \
+        -DCMAKE_C_FLAGS="$pm" -DCMAKE_CXX_FLAGS="$pm" -DCMAKE_ASM_FLAGS="$pm" \
         -DLLVM_USE_LINKER=lld \
         -DCMAKE_INSTALL_PREFIX="{{root}}/build/sysroot"
     fi
@@ -180,8 +186,14 @@ libcxx:
     s="$PWD/build/sysroot"
     [[ -f "$s/lib/libc.a" && -f build/llvm-src/runtimes/CMakeLists.txt ]] || { echo "sin LLVM libc — corré 'just llvm-libc'" >&2; exit 1; }
     t=x86_64-unknown-linux-llvm
-    flags="-nostdinc -I$PWD/libc/include -isystem$s/include -idirafter$({{cc}} -print-resource-dir)/include"
+    # Las rutas del build, reescritas a /midlanx-libc (ver llvm-libc).
+    pm="-ffile-prefix-map=$PWD=/midlanx-libc"
+    flags="$pm -nostdinc -I$PWD/libc/include -isystem$s/include -idirafter$({{cc}} -print-resource-dir)/include"
     b=build/libcxx
+    if [[ -f "$b/CMakeCache.txt" ]] && ! grep -qF -- "$pm" "$b/CMakeCache.txt"; then
+      echo "==> $b estaba configurado sin el prefix map: se borra y se configura de nuevo"
+      rm -rf "$b"
+    fi
     if [[ ! -f "$b/build.ninja" ]]; then
       cmake -S build/llvm-src/runtimes -B "$b" -G Ninja \
         -DLLVM_ENABLE_RUNTIMES="libcxx;libcxxabi;libunwind" \
@@ -403,6 +415,10 @@ sdk:
     # Meson arma libmidland-c.a como thin archive (guarda las rutas de los objetos en build/libc, no los objetos):
     # copiado, no enlaza. Se rehace como archive normal, con los objetos adentro (L: los miembros de otro archive).
     llvm-ar-{{llvm_cc}} qcsL "$d/sysroot/lib/libmidland-c.a" "$mc"
+    # Ninguna ruta del build adentro: el SDK no puede depender de dónde se compiló ni publicar el home de nadie.
+    if rutas=$(grep -rlaF -- "$PWD" "$d"); then
+      echo "FALLA: el SDK lleva la ruta del build ($PWD) en:" >&2; echo "$rutas" | sed 's/^/    /' >&2; exit 1
+    fi
     for a in "$d"/sysroot/lib/*.a; do
       [[ "$(head -c 8 "$a")" == '!<arch>' ]] || { echo "FALLA: $a no es un archive normal (¿thin?): no enlazaría fuera de este build" >&2; exit 1; }
     done
