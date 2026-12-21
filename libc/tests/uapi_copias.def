@@ -29,6 +29,3 @@ PAR(PRIO_USER, PRIO_USER, PRIO_USER)
 // include/endian.h: los valores del compilador contra los del kernel.
 PAR(__LITTLE_ENDIAN, __LITTLE_ENDIAN, __LITTLE_ENDIAN)
 
-// src/internal/kernel_abi.h: el tamaño del sigset del kernel, sizeof(sigset_t) de asm/signal.h en x86_64 (choca con
-// el sigset_t de LLVM libc).
-PAR(MIDLAND_KERNEL_SIGSETSIZE, MIDLAND_KERNEL_SIGSETSIZE, sizeof(sigset_t))

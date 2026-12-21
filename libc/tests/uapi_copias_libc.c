@@ -5,7 +5,6 @@
 #include <sys/resource.h>
 #include <time.h>
 
-#include "internal/kernel_abi.h"
 #include "uapi_copias.h"
 
 #define PAR(n, l, k) {#n, (long long)(l)},
