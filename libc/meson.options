@@ -2,3 +2,5 @@ option('sysroot', type: 'string', value: '',
   description: 'Sysroot de LLVM libc (headers, crt*.o, libc.a). Lo instala \'just llvm-libc\'.')
 option('llvm_src', type: 'string', value: '',
   description: 'El fuente de LLVM fijado y parcheado (build/llvm-src): sus headers privados para tests/llvm_layout.cpp. Lo extrae \'just llvm-libc\'.')
+option('kernel_src', type: 'string', value: '',
+  description: 'El árbol del kernel fijado (MIDLANX_LINUX): tests/uapi_fuente.c compara contra su fuente lo que la libc copia y no tiene header UAPI. Sin él, ese test sale con 77 (SKIP). Lo pasa \'just libc\'.')

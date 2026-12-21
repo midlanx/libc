@@ -6,10 +6,6 @@
 #include_next <limits.h>
 #pragma clang diagnostic pop
 
-// LLVM libc no define PATH_MAX ni NAME_MAX. Valores de Linux (include/uapi/linux/limits.h).
-#ifndef PATH_MAX
-#define PATH_MAX 4096
-#endif
-#ifndef NAME_MAX
-#define NAME_MAX 255
-#endif
+// LLVM libc no define PATH_MAX ni NAME_MAX: salen del UAPI (linux/limits.h), igual que el resto de sus límites
+// (ARG_MAX, PIPE_BUF, LINK_MAX…).
+#include <linux/limits.h>

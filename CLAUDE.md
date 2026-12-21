@@ -177,6 +177,14 @@ Paquetes del host para compilar: clang, lld y llvm **23** con la versión en el 
 - `include/` son **overlays**: cada header hace `#include_next` del de LLVM libc (con el
   `#pragma clang diagnostic` alrededor) y agrega lo que falta. Se copia el patrón de
   `libc/include/link.h`. Si LLVM no tiene el header, uno nuevo con `#pragma once`.
+- **Nada de la UAPI se copia a mano** (William, 2026-12-21: "reusar lo que ya tiene la uapi en la libc, y no que la
+  libc sea una duplicacion de la uapi + posix"). Un overlay que necesita una constante del kernel incluye el header
+  UAPI (`<linux/fcntl.h>`, `<linux/limits.h>`, `<asm/socket.h>`, `<linux/timerfd.h>`…): conviven con los de LLVM libc
+  (`libc/tests/uapi_includes.{c,cpp}` lo mide en C23 y C++23). Si el header del kernel choca con el de LLVM libc
+  (`elf.h`, `time.h`, `sys/resource.h`, `asm/signal.h`), la copia queda con un comentario del porqué y
+  `libc/tests/uapi_copias.c` la compara con el header del kernel en un TU aparte. Si no existe header UAPI
+  (`MNT_*`, `MSG_*`), `libc/tests/uapi_fuente.c` la compara con el fuente del kernel (`just libc` pasa
+  `MIDLANX_LINUX`; sin árbol sale con 77, SKIP).
 - Syscalls por `src/internal/syscall_ret.h`: `midland_syscall()` devuelve -1 y pone `errno`;
   `midland_syscall6()` devuelve el `-errno` crudo, que es lo que necesitan las `pthread_*` (devuelven
   el código de error y no tocan `errno`).

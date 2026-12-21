@@ -258,6 +258,11 @@ libc: _cross
     b=build/libc
     [[ -f build/llvm-src/libc/CMakeLists.txt ]] || { echo "sin el fuente de LLVM — corré 'just llvm-libc'" >&2; exit 1; }
     [[ -f "$b/build.ninja" ]] || meson setup "$b" libc --cross-file build/midland.ini -Dsysroot="$s" -Dllvm_src="$PWD/build/llvm-src"
+    # El fuente del kernel fijado, para tests/uapi_fuente.c (lo que la libc copia y no tiene header UAPI). Sin árbol, el
+    # test sale con 77 (SKIP) y lo dice; con árbol, falla si una copia difiere.
+    k="{{kernel}}"
+    if [[ -f "$k/Makefile" ]]; then meson configure "$b" -Dkernel_src="$(realpath "$k")" >/dev/null
+    else echo "AVISO: sin árbol del kernel en $k (MIDLANX_LINUX): uapi_fuente queda SKIP" >&2; meson configure "$b" -Dkernel_src= >/dev/null; fi
     meson test -C "$b" --print-errorlogs
     fail=0
     for bin in $(find "$b" -maxdepth 1 -type f -executable); do

@@ -10,6 +10,9 @@
 #include_next <elf.h>
 #pragma clang diagnostic pop
 
+// Copia de PT_GNU_* de <linux/elf.h>, que no se puede incluir: redefine Elf64_Addr, Elf32_Dyn y el resto de los
+// tipos ELF de LLVM libc (medido: "typedef redefinition with different types"). libc/tests/uapi_copias.c la
+// compara con el header del kernel en un TU aparte.
 #ifndef PT_GNU_EH_FRAME
 #define PT_GNU_EH_FRAME 0x6474e550 // .eh_frame_hdr
 #endif

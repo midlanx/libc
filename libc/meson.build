@@ -67,6 +67,9 @@ c_tests = [
   ['stdio_lock', 'stdio_lock.c'],
   ['stdio_exit', 'stdio_exit.c'],
   ['stdio_fflush_null', 'stdio_fflush_null.c'],
+  # Los overlays, los headers de LLVM libc y los del kernel que ahora incluyen, juntos y en los dos órdenes (C23;
+  # la versión de C++23 está más abajo).
+  ['uapi_includes', 'uapi_includes.c'],
 ]
 subdir('src/proc')
 subdir('src/kernel')
@@ -134,6 +137,26 @@ endforeach
 cxx = executable('cxx', 'tests/cxx.cpp', dependencies: libcxx, implicit_include_directories: false,
   link_depends: sysroot_libs)
 test('cxx', cxx, suite: 'libc', timeout: 60)
+
+# Lo mismo que uapi_includes, en C++23 (libc++, Mesa y Swift lo incluyen desde C++).
+uapi_includes_cxx = executable('uapi_includes_cxx', 'tests/uapi_includes.cpp', dependencies: libcxx,
+  link_depends: sysroot_libs, implicit_include_directories: false)
+test('uapi_includes_cxx', uapi_includes_cxx, suite: 'libc', timeout: 60)
+
+# L2: lo que la libc copia de la UAPI porque el header del kernel choca con el de LLVM libc (elf.h, time.h,
+# sys/resource.h y el tamaño del sigset del kernel), contra el header del kernel en un TU aparte
+# que no incluye ningún header de la libc (libc/tests/uapi_copias.h). Nada diverge en silencio.
+uapi_copias = executable('uapi_copias',
+  ['tests/uapi_copias.c', 'tests/uapi_copias_libc.c', 'tests/uapi_copias_kernel.c',
+   'tests/uapi_copias_kernel_big.c'],
+  dependencies: libc, link_depends: sysroot_libs, implicit_include_directories: false)
+test('uapi_copias', uapi_copias, suite: 'libc', timeout: 60)
+
+# L2: las copias sin header UAPI instalado (MNT_*, MSG_*, SOCK_*), contra el fuente del kernel fijado (-Dkernel_src,
+# que 'just libc' pasa). Sin él, sale con 77: SKIP, nunca OK.
+uapi_fuente = executable('uapi_fuente', 'tests/uapi_fuente.c', dependencies: libc,
+  link_depends: sysroot_libs, implicit_include_directories: false)
+test('uapi_fuente', uapi_fuente, args: [get_option('kernel_src')], suite: 'libc', timeout: 60)
 
 # Lo que la isla lee de la estructura privada de LLVM libc, contra el header de LLVM fijado y parcheado, el mismo
 # fuente que se compiló en libc.a (libc/tests/llvm_layout.cpp): falla al compilar si una versión nueva lo mueve.

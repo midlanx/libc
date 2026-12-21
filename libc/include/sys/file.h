@@ -7,12 +7,9 @@
 #include <__llvm-libc-common.h>
 #endif
 
-// Los valores de LOCK_* no están en ningún header UAPI: son los del ABI histórico de flock(2)
-// (fs/locks.c: LOCK_SH=1, LOCK_EX=2, LOCK_NB=4, LOCK_UN=8). El kernel los exige tal cual.
-#define LOCK_SH 1
-#define LOCK_EX 2
-#define LOCK_NB 4
-#define LOCK_UN 8
+// LOCK_SH, LOCK_EX, LOCK_NB y LOCK_UN son del UAPI (asm-generic/fcntl.h), que <linux/fcntl.h> incluye: nada
+// de copias a mano.
+#include <linux/fcntl.h>
 
 __BEGIN_C_DECLS
 

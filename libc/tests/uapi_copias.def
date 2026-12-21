@@ -1,0 +1,23 @@
+// PAR(nombre, valor en la libc, valor en el kernel). BIG(...) va en un TU aparte: <linux/byteorder/big_endian.h> y
+// <linux/byteorder/little_endian.h> definen los mismos __cpu_to_le32 y no se pueden incluir juntos.
+
+// include/elf.h: PT_GNU_* (linux/elf.h choca con los tipos ELF de LLVM libc).
+PAR(PT_GNU_EH_FRAME, PT_GNU_EH_FRAME, PT_GNU_EH_FRAME)
+PAR(PT_GNU_STACK, PT_GNU_STACK, PT_GNU_STACK)
+PAR(PT_GNU_RELRO, PT_GNU_RELRO, PT_GNU_RELRO)
+PAR(PT_GNU_PROPERTY, PT_GNU_PROPERTY, PT_GNU_PROPERTY)
+
+// include/time.h: TIMER_ABSTIME (linux/time.h choca con struct timespec de LLVM libc).
+PAR(TIMER_ABSTIME, TIMER_ABSTIME, TIMER_ABSTIME)
+
+// include/sys/resource.h: PRIO_* (linux/resource.h choca con struct rlimit de LLVM libc).
+PAR(PRIO_PROCESS, PRIO_PROCESS, PRIO_PROCESS)
+PAR(PRIO_PGRP, PRIO_PGRP, PRIO_PGRP)
+PAR(PRIO_USER, PRIO_USER, PRIO_USER)
+
+// include/endian.h: los valores del compilador contra los del kernel.
+PAR(__LITTLE_ENDIAN, __LITTLE_ENDIAN, __LITTLE_ENDIAN)
+
+// src/internal/kernel_abi.h: el tamaño del sigset del kernel, sizeof(sigset_t) de asm/signal.h en x86_64 (choca con
+// el sigset_t de LLVM libc).
+PAR(MIDLAND_KERNEL_SIGSETSIZE, MIDLAND_KERNEL_SIGSETSIZE, sizeof(sigset_t))
