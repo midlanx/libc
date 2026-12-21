@@ -1,0 +1,21 @@
+# El workspace de Rust de midland-libc: el ejecutor de Swift Concurrency sobre hilos de Midland (swift-exec) y
+# las pruebas del puente Swift–Rust (tests/rust). libc/rt (la parte en Rust de la libc) tiene su workspace propio:
+# build-std sólo de core y TLS local-exec. Las dependencias de midland2 van por git a GitLab; en el árbol
+# ~/midland2, el [patch] de ~/midland2/.cargo/config.toml las toma de la carpeta. Target propio en
+# .cargo/config.toml (RUSTC_BOOTSTRAP=1).
+[workspace]
+resolver = "3"
+members = ["swift-exec", "tests/rust/swift_bridge", "tests/rust/swift_ffi"]
+exclude = ["libc/rt"]
+
+[workspace.dependencies]
+midland-uapi = { git = "https://gitlab.com/midland2/core/uapi.git", branch = "feat/poc" }
+midland-kernel = { git = "https://gitlab.com/midland2/core/kernel.git", branch = "feat/poc" }
+midland-rt = { git = "https://gitlab.com/midland2/core/rt.git", branch = "feat/poc" }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = 2

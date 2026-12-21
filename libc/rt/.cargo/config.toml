@@ -1,0 +1,10 @@
+# Mismo target propio que Midland (ADR 0003 §6): RUSTC_BOOTSTRAP=1 en el entorno.
+[build]
+target = "../../targets/x86_64-unknown-linux-midland.json"
+# Los binarios de MidlandUI son estáticos (no hay dlopen): el TLS va directo por %fs, sin
+# __tls_get_addr.
+rustflags = ["-Z", "tls-model=local-exec"]
+
+[unstable]
+build-std = ["core"]
+json-target-spec = true

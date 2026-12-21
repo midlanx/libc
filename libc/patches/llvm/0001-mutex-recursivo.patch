@@ -1,0 +1,210 @@
+LLVM libc 22.1.8 (llvm-project ca7933e47d3a), parche de midland-libc 0001: el Mutex recursivo.
+
+Completa el diseño que LLVM dejó preparado en unix_mutex.h ("TODO: support shared/recursive/robust
+mutexes", "TODO: record owner and lock count"; los campos owner y lock_count ya existían y no se usaban):
+un Mutex construido con recursive=true lleva su dueño y su cuenta, en lock, timed_lock, try_lock y unlock.
+Con recursive=false no cambia nada (ni un acceso más).
+
+El dueño es la dirección de una variable thread_local (privado) o el tid del kernel (pshared). No es el tid
+que LLVM guarda en self.attrib: en un hilo que LLVM no creó (los de Midland, RFC 0001 §11) self.attrib es
+nulo y leerlo da SIGSEGV; y con el tid, el hijo de un fork no podría soltar un lock que tenía el hilo que
+llamó a fork. owner pasa de pid_t a cpp::Atomic<uintptr_t>: el tamaño de Mutex no cambia (24 B).
+
+Lo prueban libc/tests/stdio_lock.c y libc/tests/hilos.c (caso 21). Anexo C.15 del RFC 0001.
+
+diff --git a/libc/src/__support/threads/CMakeLists.txt b/libc/src/__support/threads/CMakeLists.txt
+index dc14456..710c8b5 100644
+--- a/libc/src/__support/threads/CMakeLists.txt
++++ b/libc/src/__support/threads/CMakeLists.txt
+@@ -45,6 +45,9 @@ if(TARGET libc.src.__support.threads.${LIBC_TARGET_OS}.futex_utils)
+     unix_mutex.h
+     DEPENDS
+     .raw_mutex
++    libc.hdr.stdint_proxy
++    libc.src.__support.CPP.atomic
++    libc.src.__support.OSUtil.osutil
+   )
+ 
+   add_header_library(
+diff --git a/libc/src/__support/threads/unix_mutex.h b/libc/src/__support/threads/unix_mutex.h
+index 626cee9..05dfc68 100644
+--- a/libc/src/__support/threads/unix_mutex.h
++++ b/libc/src/__support/threads/unix_mutex.h
+@@ -9,16 +9,30 @@
+ #ifndef LLVM_LIBC_SRC___SUPPORT_THREADS_UNIX_MUTEX_H
+ #define LLVM_LIBC_SRC___SUPPORT_THREADS_UNIX_MUTEX_H
+ 
++#include "hdr/stdint_proxy.h"
+ #include "hdr/types/pid_t.h"
++#include "src/__support/CPP/atomic.h"
+ #include "src/__support/CPP/optional.h"
+ #include "src/__support/libc_assert.h"
++#include "src/__support/macros/attributes.h"
+ #include "src/__support/macros/config.h"
++#include "src/__support/macros/optimization.h"
+ #include "src/__support/threads/mutex_common.h"
+ #include "src/__support/threads/raw_mutex.h"
+ 
++#ifdef __linux__
++#include "src/__support/OSUtil/syscall.h"
++#include <sys/syscall.h>
++#endif
++
+ namespace LIBC_NAMESPACE_DECL {
+ 
+-// TODO: support shared/recursive/robust mutexes.
++namespace mutex_internal {
++// Its address identifies the calling thread (see Mutex::owner_id).
++LIBC_INLINE_VAR LIBC_THREAD_LOCAL char thread_marker;
++} // namespace mutex_internal
++
++// TODO: support robust mutexes.
+ class Mutex final : private RawMutex {
+   // reserved timed, may be useful when combined with other flags.
+   unsigned char timed;
+@@ -26,10 +40,53 @@ class Mutex final : private RawMutex {
+   unsigned char robust;
+   unsigned char pshared;
+ 
+-  // TLS address may not work across forked processes. Use thread id instead.
+-  pid_t owner;
++  // The owner and the lock count are kept only for recursive mutexes: the
++  // owner is the id of the holding thread (see owner_id), or 0 when the mutex
++  // is free; lock_count is how many times the owner has locked it. The owner is
++  // written only by the thread that holds the RawMutex, and a thread only
++  // compares it against its own id: it can see its own id there only if it
++  // stored it itself and has not released the mutex since. Relaxed accesses
++  // are then enough.
++  cpp::Atomic<uintptr_t> owner;
+   unsigned long long lock_count;
+ 
++  // The id of the calling thread for the owner field.
++  //
++  // A process-private mutex uses the address of a thread-local object. It is
++  // unique among the live threads of the process, it costs no system call, and
++  // it is valid in every thread whose TLS is set up as the ELF ABI says,
++  // including threads this libc did not create (where `self.attrib`, and with
++  // it the cached tid, does not exist). After fork, the only thread of the
++  // child has the TLS addresses of the thread that called fork, so a lock that
++  // thread owned is still owned by the child, as POSIX fork semantics imply
++  // (the child is a copy of the calling thread). With the thread id, the child
++  // could neither lock it again nor unlock it.
++  //
++  // A process-shared mutex is seen by other processes, whose TLS can live at
++  // the same addresses (after fork they all do), so it uses the kernel thread
++  // id, which is unique in the system.
++  LIBC_INLINE uintptr_t owner_id() const {
++#ifdef __linux__
++    if (LIBC_UNLIKELY(pshared != 0))
++      return static_cast<uintptr_t>(syscall_impl<pid_t>(SYS_gettid));
++#endif
++    return reinterpret_cast<uintptr_t>(&mutex_internal::thread_marker);
++  }
++
++  // Records the calling thread as the owner, right after taking the RawMutex.
++  LIBC_INLINE void set_owner(uintptr_t id) {
++    owner.store(id, cpp::MemoryOrder::RELAXED);
++    lock_count = 1;
++  }
++
++  // For a recursive mutex already owned by the caller: one more level.
++  LIBC_INLINE MutexError relock() {
++    if (LIBC_UNLIKELY(lock_count == ~0ULL))
++      return MutexError::BAD_LOCK_STATE;
++    ++lock_count;
++    return MutexError::NONE;
++  }
++
+ public:
+   LIBC_INLINE constexpr Mutex(bool is_timed, bool is_recursive, bool is_robust,
+                               bool is_pshared)
+@@ -43,44 +100,74 @@ public:
+     mutex->recursive = isrecur;
+     mutex->robust = isrobust;
+     mutex->pshared = is_pshared;
+-    mutex->owner = 0;
++    mutex->owner.store(0, cpp::MemoryOrder::RELAXED);
+     mutex->lock_count = 0;
+     return MutexError::NONE;
+   }
+ 
+   LIBC_INLINE static MutexError destroy(Mutex *lock) {
+-    LIBC_ASSERT(lock->owner == 0 && lock->lock_count == 0 &&
+-                "Mutex destroyed while being locked.");
++    LIBC_ASSERT(lock->owner.load(cpp::MemoryOrder::RELAXED) == 0 &&
++                lock->lock_count == 0 && "Mutex destroyed while being locked.");
+     RawMutex::destroy(lock);
+     return MutexError::NONE;
+   }
+ 
+-  // TODO: record owner and lock count.
+   LIBC_INLINE MutexError lock() {
+-    // Since timeout is not specified, we do not need to check the return value.
+-    this->RawMutex::lock(
+-        /* timeout=*/cpp::nullopt, this->pshared);
++    if (!recursive) {
++      // Since timeout is not specified, we do not need to check the return
++      // value.
++      this->RawMutex::lock(/* timeout=*/cpp::nullopt, this->pshared);
++      return MutexError::NONE;
++    }
++    uintptr_t id = owner_id();
++    if (owner.load(cpp::MemoryOrder::RELAXED) == id)
++      return relock();
++    this->RawMutex::lock(/* timeout=*/cpp::nullopt, this->pshared);
++    set_owner(id);
+     return MutexError::NONE;
+   }
+ 
+-  // TODO: record owner and lock count.
+   LIBC_INLINE MutexError timed_lock(internal::AbsTimeout abs_time) {
+-    if (this->RawMutex::lock(abs_time, this->pshared))
+-      return MutexError::NONE;
+-    return MutexError::TIMEOUT;
++    uintptr_t id = 0;
++    if (recursive) {
++      id = owner_id();
++      if (owner.load(cpp::MemoryOrder::RELAXED) == id)
++        return relock();
++    }
++    if (!this->RawMutex::lock(abs_time, this->pshared))
++      return MutexError::TIMEOUT;
++    if (recursive)
++      set_owner(id);
++    return MutexError::NONE;
+   }
+ 
+   LIBC_INLINE MutexError unlock() {
++    if (recursive) {
++      if (owner.load(cpp::MemoryOrder::RELAXED) != owner_id())
++        return MutexError::UNLOCK_WITHOUT_LOCK;
++      if (--lock_count > 0)
++        return MutexError::NONE;
++      // Cleared before the RawMutex is released: otherwise this thread could
++      // later find its own id here without holding the mutex.
++      owner.store(0, cpp::MemoryOrder::RELAXED);
++    }
+     if (this->RawMutex::unlock(this->pshared))
+       return MutexError::NONE;
+     return MutexError::UNLOCK_WITHOUT_LOCK;
+   }
+ 
+-  // TODO: record owner and lock count.
+   LIBC_INLINE MutexError try_lock() {
+-    if (this->RawMutex::try_lock())
+-      return MutexError::NONE;
+-    return MutexError::BUSY;
++    uintptr_t id = 0;
++    if (recursive) {
++      id = owner_id();
++      if (owner.load(cpp::MemoryOrder::RELAXED) == id)
++        return relock();
++    }
++    if (!this->RawMutex::try_lock())
++      return MutexError::BUSY;
++    if (recursive)
++      set_owner(id);
++    return MutexError::NONE;
+   }
+ };
+ 

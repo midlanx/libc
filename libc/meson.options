@@ -1,0 +1,2 @@
+option('sysroot', type: 'string', value: '',
+  description: 'Sysroot de LLVM libc (headers, crt*.o, libc.a). Lo instala \'just llvm-libc\'.')

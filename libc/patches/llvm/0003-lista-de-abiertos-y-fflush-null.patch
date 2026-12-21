@@ -1,0 +1,233 @@
+LLVM libc 22.1.8 (llvm-project ca7933e47d3a), parche de midland-libc 0003: la lista de los FILE abiertos y fflush(NULL).
+
+LLVM no llevaba la lista de los streams abiertos: fflush(NULL) desreferenciaba el NULL (SIGSEGV;
+stdio/generic/fflush.cpp) y exit() no podía vaciar lo abierto con fopen. Ahora cada File que se crea en
+tiempo de ejecución (fopen, fdopen, fopencookie) entra en una lista doblemente enlazada con su propio lock
+(recursivo), y close() lo saca antes de liberarlo. File::flush_all (fflush(NULL)) vacía stdout, stderr y
+la lista, cada uno con su lock; File::flush_all_at_exit (el gancho __llvm_libc_stdio_exit que llama exit)
+hace lo mismo sin esperar nunca un lock de otro hilo. Los streams de sólo lectura se saltean sin tomar su
+lock. Pide el 0002 (el exit del hilo que tiene su propio flockfile).
+
+Lo prueban libc/tests/stdio_fflush_null.c y libc/tests/stdio_exit.c. Anexo C.15 del RFC 0001.
+
+diff --git a/libc/src/__support/File/file.cpp b/libc/src/__support/File/file.cpp
+index ccc7acf..b728296 100644
+--- a/libc/src/__support/File/file.cpp
++++ b/libc/src/__support/File/file.cpp
+@@ -20,6 +20,93 @@
+ 
+ namespace LIBC_NAMESPACE_DECL {
+ 
++namespace {
++
++// The streams created at run time, for fflush(NULL) and exit(): a doubly
++// linked list through File::open_prev and File::open_next, under its own lock.
++// A stream joins it when it is created and leaves it in close(), before it is
++// freed.
++//
++// The lock is recursive: flush_all holds it while it calls the write function
++// of each stream, and a fopencookie write function may open, close or flush
++// streams itself.
++Mutex open_list_mutex(/*timed=*/false, /*recursive=*/true, /*robust=*/false,
++                      /*pshared=*/false);
++File *open_list_head = nullptr;
++
++} // namespace
++
++// The standard output streams, through weak references: a program that never
++// uses one of them does not link it, and then it cannot have data to flush.
++// stdin is read-only: there is nothing to flush in it.
++[[gnu::weak]] extern File *stdout;
++[[gnu::weak]] extern File *stderr;
++
++void File::add_to_open_list() {
++  open_list_mutex.lock();
++  open_prev = nullptr;
++  open_next = open_list_head;
++  if (open_list_head != nullptr)
++    open_list_head->open_prev = this;
++  open_list_head = this;
++  open_list_mutex.unlock();
++}
++
++void File::remove_from_open_list() {
++  open_list_mutex.lock();
++  // A stream that never joined (a standard one, or one a test built by hand)
++  // has no links and is not the head.
++  if (open_prev != nullptr)
++    open_prev->open_next = open_next;
++  else if (open_list_head == this)
++    open_list_head = open_next;
++  if (open_next != nullptr)
++    open_next->open_prev = open_prev;
++  open_prev = open_next = nullptr;
++  open_list_mutex.unlock();
++}
++
++int File::flush_all() {
++  int first_error = 0;
++  auto flush_one = [&first_error](File *f) {
++    if (f == nullptr || !f->write_allowed())
++      return;
++    int result = f->flush();
++    if (result != 0 && first_error == 0)
++      first_error = result;
++  };
++  flush_one(&stdout != nullptr ? stdout : nullptr);
++  flush_one(&stderr != nullptr ? stderr : nullptr);
++  open_list_mutex.lock();
++  for (File *f = open_list_head; f != nullptr; f = f->open_next)
++    flush_one(f);
++  open_list_mutex.unlock();
++  return first_error;
++}
++
++void File::flush_all_at_exit() {
++  auto flush_one = [](File *f) {
++    if (f == nullptr || !f->write_allowed())
++      return;
++    bool locked = f->mutex.try_lock() == MutexError::NONE;
++    f->flush_unlocked();
++    if (locked)
++      f->mutex.unlock();
++  };
++  flush_one(&stdout != nullptr ? stdout : nullptr);
++  flush_one(&stderr != nullptr ? stderr : nullptr);
++  bool list_locked = open_list_mutex.try_lock() == MutexError::NONE;
++  for (File *f = open_list_head; f != nullptr; f = f->open_next)
++    flush_one(f);
++  if (list_locked)
++    open_list_mutex.unlock();
++}
++
++// The hook that exit() calls after the atexit handlers (C11 7.22.4.4: all
++// open streams with unwritten buffered data are flushed). exit() has a weak
++// no-op definition for when no stream is linked.
++extern "C" void __llvm_libc_stdio_exit() { File::flush_all_at_exit(); }
++
+ FileIOResult File::write_unlocked(const void *data, size_t len) {
+   if (!write_allowed()) {
+     err = true;
+diff --git a/libc/src/__support/File/file.h b/libc/src/__support/File/file.h
+index ad094b1..9f72f39 100644
+--- a/libc/src/__support/File/file.h
++++ b/libc/src/__support/File/file.h
+@@ -123,6 +123,11 @@ private:
+   bool eof;
+   bool err;
+ 
++  // The links of the list of open streams (see add_to_open_list), guarded by
++  // the lock of that list, not by |mutex|.
++  File *open_prev;
++  File *open_next;
++
+   // This is a convenience RAII class to lock and unlock file objects.
+   class FileLock {
+     File *file;
+@@ -164,7 +169,8 @@ public:
+                                   /*robust=*/false, /*pshared=*/false),
+         ungetc_buf(0), buf(buffer), bufsize(buffer_size), bufmode(buffer_mode),
+         own_buf(owned), mode(modeflags), pos(0), prev_op(FileOp::NONE),
+-        read_limit(0), eof(false), err(false) {
++        read_limit(0), eof(false), err(false), open_prev(nullptr),
++        open_next(nullptr) {
+     adjust_buf();
+   }
+ 
+@@ -223,6 +229,10 @@ public:
+       }
+     }
+ 
++    // Out of the list of open streams before the buffer and the object go
++    // away: fflush(NULL) and exit() must not reach them any more.
++    remove_from_open_list();
++
+     // If we own the buffer, delete it before calling the platform close
+     // implementation. The platform close should not need to access the buffer
+     // and we need to clean it up before the entire structure is removed.
+@@ -286,7 +296,37 @@ public:
+   // OpenMode, ContentType and CreateType.
+   static ModeFlags mode_flags(const char *mode);
+ 
++  // Adds a stream created at run time (fopen, fdopen, fopencookie...) to the
++  // list of open streams that flush_all and flush_all_at_exit walk; close()
++  // takes it out. The functions that create a File call it once the object is
++  // complete. The standard streams are not in the list: they are static and
++  // never closed, and the flush_all functions reach them directly.
++  void add_to_open_list();
++
++  // fflush(NULL): flushes every stream open for writing, the standard ones and
++  // the ones in the list, each one under its lock, so that a sequence between
++  // flockfile and funlockfile in another thread is not split. Read-only
++  // streams cannot have output pending and are skipped without taking their
++  // lock (a thread blocked reading stdin holds it). Returns 0, or the error of
++  // the first stream that failed; it goes on with the rest after an error.
++  //
++  // It holds the list lock while it waits for each stream lock. So a thread
++  // that holds a stream with flockfile and then opens or closes a stream
++  // waits for a concurrent fflush(NULL), which waits for that flockfile:
++  // glibc and musl make the same trade-off.
++  static int flush_all();
++
++  // exit(): flushes like flush_all, but never waits for a lock held by
++  // another thread, which may never release it while the process ends. A
++  // stream (or the list) locked by another thread is flushed without its lock,
++  // as glibc's _IO_cleanup did: what is in a buffer when the process ends is
++  // written. The calling thread's own flockfile does not stop it: the lock is
++  // recursive. Errors are not reported: exit() has no way to.
++  static void flush_all_at_exit();
++
+ private:
++  void remove_from_open_list();
++
+   FileIOResult write_unlocked_lbf(const uint8_t *data, size_t len);
+   FileIOResult write_unlocked_fbf(const uint8_t *data, size_t len);
+   FileIOResult write_unlocked_nbf(const uint8_t *data, size_t len);
+diff --git a/libc/src/__support/File/linux/file.cpp b/libc/src/__support/File/linux/file.cpp
+index 28f819d..70e98af 100644
+--- a/libc/src/__support/File/linux/file.cpp
++++ b/libc/src/__support/File/linux/file.cpp
+@@ -119,6 +119,7 @@ ErrorOr<File *> openfile(const char *path, const char *mode) {
+       LinuxFile(fd, buffer, File::DEFAULT_BUFFER_SIZE, _IOFBF, true, modeflags);
+   if (!ac)
+     return Error(ENOMEM);
++  file->add_to_open_list();
+   return file;
+ }
+ 
+@@ -175,6 +176,7 @@ ErrorOr<LinuxFile *> create_file_from_fd(int fd, const char *mode) {
+       return Error(result.error());
+     }
+   }
++  file->add_to_open_list();
+   return file;
+ }
+ 
+diff --git a/libc/src/stdio/fopencookie.cpp b/libc/src/stdio/fopencookie.cpp
+index dafc782..44e3b9b 100644
+--- a/libc/src/stdio/fopencookie.cpp
++++ b/libc/src/stdio/fopencookie.cpp
+@@ -96,6 +96,7 @@ LLVM_LIBC_FUNCTION(::FILE *, fopencookie,
+       cookie, ops, buffer, File::DEFAULT_BUFFER_SIZE, File::mode_flags(mode));
+   if (!ac)
+     return nullptr;
++  file->add_to_open_list();
+   return reinterpret_cast<::FILE *>(file);
+ }
+ 
+diff --git a/libc/src/stdio/generic/fflush.cpp b/libc/src/stdio/generic/fflush.cpp
+index d0271d9..c2c9e3e 100644
+--- a/libc/src/stdio/generic/fflush.cpp
++++ b/libc/src/stdio/generic/fflush.cpp
+@@ -16,7 +16,10 @@
+ namespace LIBC_NAMESPACE_DECL {
+ 
+ LLVM_LIBC_FUNCTION(int, fflush, (::FILE * stream)) {
+-  int result = reinterpret_cast<LIBC_NAMESPACE::File *>(stream)->flush();
++  // A null stream means every stream open for writing (C11 7.21.5.2).
++  int result = stream == nullptr
++                   ? File::flush_all()
++                   : reinterpret_cast<LIBC_NAMESPACE::File *>(stream)->flush();
+   if (result != 0) {
+     libc_errno = result;
+     return EOF;

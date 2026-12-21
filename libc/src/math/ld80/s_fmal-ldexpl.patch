@@ -1,0 +1,19 @@
+Arreglo de un token en msun de FreeBSD (c8341e61), lib/msun/src/s_fmal.c:118.
+
+add_and_denormalize() devuelve el resultado de fmal() con ldexp(), la versión de double: trunca
+el long double a 53 bits. Medido contra MPFR (PoC del #35, /tmp/midland-35-ldpoc.txt): hasta
+1024 ULP en cancelación (a*b ≈ -c) y 2,3e18 ULP en resultados subnormales. Con ldexpl, 100 %
+correctamente redondeado en los mismos 10^6 casos. El build lo aplica a una copia
+(apply_fmal_fix.py); el fuente de FreeBSD queda intacto en freebsd/.
+
+--- a/lib/msun/src/s_fmal.c
++++ b/lib/msun/src/s_fmal.c
+@@ -115,7 +115,7 @@ add_and_denormalize(long double a, long double b, int scale)
+ 		if ((bits_lost != 1) ^ (int)(u.bits.manl & 1))
+ 			sum.hi = nextafterl(sum.hi, INFINITY * sum.lo);
+ 	}
+-	return (ldexp(sum.hi, scale));
++	return (ldexpl(sum.hi, scale));
+ }
+ 
+ /*

@@ -1,0 +1,4 @@
+module MidlandFFI {
+  header "midland_ffi.h"
+  export *
+}

@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 640" width="960" height="640" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" role="img" aria-labelledby="t d">
+  <title id="t">Cómo arranca Midland sin un círculo</title>
+  <desc id="d">Etapa 0: una máquina que ya existe compila todo estático para el destino, con el IR publicado. La imagen arranca en la máquina nueva (etapa 1) y Midland se compila a sí mismo (etapa 2). Abajo: al construir se necesita una libc; al correr, el kernel no la necesita.</desc>
+  <style>
+    .bg{fill:#ffffff}
+    .ink{fill:#111214}
+    .mut{fill:#55585e}
+    .box{fill:#f4f5f6;stroke:#c5c8cd;stroke-width:1.5}
+    .once{fill:#fff4ee;stroke:#ff4f00;stroke-width:1.5;stroke-dasharray:6 4}
+    .ir{fill:#ff4f00}
+    .irt{fill:#ffffff}
+    .kern{fill:#141517}
+    .kt{fill:#e9eaec}
+    .mid{fill:#dfe7fb;stroke:#2453c4;stroke-width:1.5}
+    .midt{fill:#2453c4}
+    .isla{fill:#f4f5f6;stroke:#55585e;stroke-width:1.5}
+    .arr{stroke:#111214;stroke-width:2;fill:none}
+    .arrA{stroke:#ff4f00;stroke-width:2;fill:none}
+    .hd{font-weight:650;font-size:15px}
+    .tx{font-size:13px}
+    .sm{font-size:12px}
+    .sec{font-weight:650;font-size:14px}
+    .rule{stroke:#c5c8cd;stroke-width:1}
+    @media (prefers-color-scheme: dark){
+      .bg{fill:#18191c}.ink{fill:#ececee}.mut{fill:#a3a7ad}
+      .box{fill:#222327;stroke:#3a3c42}.once{fill:#2a1a12}
+      .kern{fill:#000000}.mid{fill:#1b2540;stroke:#86a8ff}.midt{fill:#86a8ff}
+      .isla{fill:#222327;stroke:#a3a7ad}.arr{stroke:#ececee}.rule{stroke:#3a3c42}
+    }
+  </style>
+  <defs>
+    <marker id="m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker>
+  </defs>
+  <rect class="bg" width="960" height="640"/>
+
+  <!-- ── Arriba: las etapas ── -->
+  <text class="ink sec" x="20" y="26">Construir el sistema: las etapas</text>
+
+  <!-- IR -->
+  <rect class="ir" x="20" y="42" width="250" height="58" rx="8"/>
+  <text class="irt hd" x="34" y="66">El IR (core/generator)</text>
+  <text class="irt sm" x="34" y="86">la UAPI como dato, sin el kernel</text>
+  <path class="arrA" d="M145 100 V128" marker-end="url(#m)"/>
+
+  <!-- Etapa 0 -->
+  <rect class="once" x="20" y="132" width="250" height="250" rx="10"/>
+  <text class="ink hd" x="34" y="156">Etapa 0 · una máquina</text>
+  <text class="ink hd" x="34" y="175">que ya existe</text>
+  <text class="mut sm" x="34" y="194">hoy: Fedora con glibc · una sola vez</text>
+  <text class="ink tx" x="34" y="222">compila para el destino,</text>
+  <text class="ink tx" x="34" y="240">todo estático:</text>
+  <text class="ink tx" x="44" y="264">· el kernel</text>
+  <text class="ink tx" x="44" y="284">· midland-libc (capa de kernel</text>
+  <text class="ink tx" x="54" y="300">generada desde el IR)</text>
+  <text class="ink tx" x="44" y="322">· init e instalador (Rust, sin libc)</text>
+  <text class="ink tx" x="44" y="342">· el toolchain de Midland</text>
+  <text class="ink tx" x="54" y="358">(clang, lld, rustc, make, sh)</text>
+
+  <path class="arr" d="M270 257 H316" marker-end="url(#m)"/>
+
+  <!-- Imagen -->
+  <rect class="box" x="320" y="182" width="190" height="150" rx="10"/>
+  <text class="ink hd" x="334" y="208">La imagen</text>
+  <text class="ink tx" x="334" y="234">el kernel + todo lo</text>
+  <text class="ink tx" x="334" y="252">de arriba, estático</text>
+  <text class="mut sm" x="334" y="282">nada de la máquina</text>
+  <text class="mut sm" x="334" y="300">que la armó</text>
+
+  <path class="arr" d="M510 257 H556" marker-end="url(#m)"/>
+
+  <!-- Etapa 1 -->
+  <rect class="box" x="560" y="132" width="180" height="250" rx="10"/>
+  <text class="ink hd" x="574" y="156">Etapa 1 · arranca</text>
+  <text class="ink hd" x="574" y="175">la máquina nueva</text>
+  <rect class="kern" x="574" y="194" width="152" height="30" rx="5"/>
+  <text class="kt tx" x="586" y="214">kernel</text>
+  <path class="arr" d="M650 224 V238" marker-end="url(#m)"/>
+  <rect class="mid" x="574" y="242" width="152" height="30" rx="5"/>
+  <text class="midt tx" x="586" y="262">init (PID 1)</text>
+  <path class="arr" d="M650 272 V286" marker-end="url(#m)"/>
+  <rect class="mid" x="574" y="290" width="152" height="30" rx="5"/>
+  <text class="midt tx" x="586" y="310">el instalador</text>
+  <text class="mut sm" x="574" y="342">mount, openat, symlinkat:</text>
+  <text class="mut sm" x="574" y="360">syscalls, sin bash ni libc</text>
+
+  <path class="arr" d="M740 257 H776" marker-end="url(#m)"/>
+
+  <!-- Etapa 2 -->
+  <rect class="box" x="780" y="132" width="160" height="250" rx="10"/>
+  <text class="ink hd" x="794" y="156">Etapa 2 · Midland</text>
+  <text class="ink hd" x="794" y="175">se compila solo</text>
+  <text class="ink tx" x="794" y="204">el toolchain de</text>
+  <text class="ink tx" x="794" y="222">Midland corre sobre</text>
+  <text class="ink tx" x="794" y="240">midland-libc</text>
+  <text class="ink tx" x="794" y="270">el kernel N+1 se</text>
+  <text class="ink tx" x="794" y="288">compila sobre el</text>
+  <text class="ink tx" x="794" y="306">kernel N</text>
+  <path class="arr" d="M900 382 C 900 420, 820 420, 820 386" marker-end="url(#m)"/>
+  <text class="mut sm" x="782" y="430">sin otra máquina, siempre</text>
+
+  <line class="rule" x1="20" y1="452" x2="940" y2="452"/>
+
+  <!-- ── Abajo: construir vs correr ── -->
+  <text class="ink sec" x="20" y="480">Construir no es correr</text>
+
+  <text class="ink hd" x="20" y="508">Al construir</text>
+  <text class="ink tx" x="20" y="530">make, sh, clang, lld y los programas</text>
+  <text class="ink tx" x="20" y="548">que kbuild corre son programas POSIX:</text>
+  <text class="ink tx" x="20" y="566">necesitan una libc, la de la máquina</text>
+  <text class="ink tx" x="20" y="584">donde corren.</text>
+  <text class="mut sm" x="20" y="610">El kernel no: se compila freestanding.</text>
+
+  <text class="ink hd" x="400" y="508">Al correr, en la máquina de Midland</text>
+  <rect class="mid" x="400" y="522" width="250" height="44" rx="6"/>
+  <text class="midt tx" x="412" y="542">Midland (Rust + midland-uapi)</text>
+  <text class="midt sm" x="412" y="558">syscalls directas, sin libc</text>
+  <rect class="isla" x="664" y="522" width="276" height="20" rx="4"/>
+  <text class="ink sm" x="674" y="536">lo ajeno: Mesa, libc++, Swift, el toolchain</text>
+  <rect class="isla" x="664" y="546" width="276" height="20" rx="4"/>
+  <text class="ink sm" x="674" y="560">midland-libc (la isla)</text>
+  <rect class="kern" x="400" y="574" width="540" height="40" rx="6"/>
+  <text class="kt tx" x="412" y="599">el kernel de Linux: no usa ninguna libc</text>
+</svg>

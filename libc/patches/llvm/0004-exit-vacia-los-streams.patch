@@ -1,0 +1,30 @@
+LLVM libc 22.1.8 (llvm-project ca7933e47d3a), parche de midland-libc 0004: el exit() de LLVM vacía los streams.
+
+C11 7.22.4.4: exit() vacía todos los streams abiertos, después de los atexit. El exit() de LLVM no vaciaba
+ninguno. Llama al gancho __llvm_libc_stdio_exit del 0003 con el mismo patrón que __cxa_thread_finalize: una
+definición débil que no hace nada, y la fuerte en File/file.cpp, que entra en el binario cuando se usa un
+stream. En Midland, el exit() que corre es el de la isla (libc/rt), que llama al mismo gancho; este parche
+es para el exit de LLVM, que prueba stdio_exit_llvm (la misma prueba con LLVM libc sin libmidland-c). Pide el 0003.
+
+diff --git a/libc/src/stdlib/exit.cpp b/libc/src/stdlib/exit.cpp
+index db6a8f1..21d1140 100644
+--- a/libc/src/stdlib/exit.cpp
++++ b/libc/src/stdlib/exit.cpp
+@@ -31,10 +31,17 @@ extern "C" void __cxa_finalize(void *);
+ //       blocked by https://github.com/llvm/llvm-project/issues/133925.
+ extern "C" [[gnu::weak]] void __cxa_thread_finalize() {}
+ 
++// Flushes every open stream (C11 7.22.4.4), after the atexit handlers, which
++// may still write to them. The same pattern: the strong implementation is in
++// libc/src/__support/File/file.cpp, linked in whenever a stream is used; a
++// program without streams keeps this no-op.
++extern "C" [[gnu::weak]] void __llvm_libc_stdio_exit() {}
++
+ // TODO: use recursive mutex to protect this routine.
+ [[noreturn]] LLVM_LIBC_FUNCTION(void, exit, (int status)) {
+   __cxa_thread_finalize();
+   __cxa_finalize(nullptr);
++  __llvm_libc_stdio_exit();
+   internal::exit(status);
+ }
+ 

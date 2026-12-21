@@ -1,0 +1,31 @@
+LLVM libc 22.1.8 (llvm-project ca7933e47d3a), parche de midland-libc 0002: el lock del FILE recursivo.
+
+POSIX (flockfile): el lock de un FILE es recursivo, y toda función del stdio se comporta como si tomara ese
+mismo lock. LLVM construía el File con recursive=false (file.h:160): flockfile y después fwrite, fputs,
+fprintf… en el mismo hilo se colgaban. Pide el 0001.
+
+Lo prueban libc/tests/stdio_lock.c y libc/tests/hilos.c (caso 21). Anexo C.15 del RFC 0001.
+
+diff --git a/libc/src/__support/File/file.h b/libc/src/__support/File/file.h
+index e4b2ab4..ad094b1 100644
+--- a/libc/src/__support/File/file.h
++++ b/libc/src/__support/File/file.h
+@@ -87,6 +87,9 @@ private:
+   SeekFunc *platform_seek;
+   CloseFunc *platform_close;
+ 
++  // The stream lock, taken by every operation and by flockfile. It is
++  // recursive, as POSIX requires: the thread that holds it with flockfile can
++  // call any stdio function on the stream, and each of them takes it again.
+   Mutex mutex;
+ 
+   // For files which are readable, we should be able to support one ungetc
+@@ -157,7 +160,7 @@ public:
+                  uint8_t *buffer, size_t buffer_size, int buffer_mode,
+                  bool owned, ModeFlags modeflags)
+       : platform_write(wf), platform_read(rf), platform_seek(sf),
+-        platform_close(cf), mutex(/*timed=*/false, /*recursive=*/false,
++        platform_close(cf), mutex(/*timed=*/false, /*recursive=*/true,
+                                   /*robust=*/false, /*pshared=*/false),
+         ungetc_buf(0), buf(buffer), bufsize(buffer_size), bufmode(buffer_mode),
+         own_buf(owned), mode(modeflags), pos(0), prev_op(FileOp::NONE),
