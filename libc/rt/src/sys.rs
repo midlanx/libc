@@ -2,7 +2,7 @@
 //! tipos y los valores salen de `midland-uapi` (el mismo kernel fijado que el IR de core-generator); esto sólo
 //! junta los pasos que la isla repite.
 
-use midland_uapi::{consts, raw};
+use midland_uapi::{consts, fd, raw};
 
 /// El tid del thread actual, directo al kernel (sin el caché de LLVM, que vive en su `self`).
 #[inline]
@@ -30,8 +30,12 @@ pub fn die(msg: &str) -> ! {
     exit_group(134)
 }
 
-/// `-errno` del kernel como `errno` (positivo); 0 si no fue error.
+/// `-errno` del kernel como `errno` (positivo); 0 si no fue error. El rango de errores del kernel ([-MAX_ERRNO, -1])
+/// lo decide `midland_uapi::fd::check`, no un número acá.
 #[inline]
 pub fn errno_de(r: isize) -> i32 {
-    if (-4095..0).contains(&r) { -r as i32 } else { 0 }
+    match fd::check(r) {
+        Err(e) => e.0 as i32,
+        Ok(_) => 0,
+    }
 }

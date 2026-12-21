@@ -38,6 +38,7 @@
 #![no_std]
 #![feature(thread_local)]
 
+mod abi;
 mod hilos;
 mod otros;
 mod rwlock;

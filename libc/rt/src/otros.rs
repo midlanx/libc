@@ -11,9 +11,7 @@ use midland_uapi::{consts, raw, types::__kernel_timespec};
 
 const ESRCH: i32 = consts::ESRCH as i32;
 const EINVAL: i32 = consts::EINVAL as i32;
-// _NSIG de x86_64 (las señales de tiempo real incluidas): no es UAPI de x86 (está en asm-generic/signal.h, que
-// asm/signal.h no incluye) y el NSIG de los headers instalados vale 32, el número viejo. Lo define la libc.
-const NSIG: i32 = 64;
+use crate::abi::{self, NSIG};
 
 unsafe extern "C" {
     fn __midland_llvm_pthread_kill(t: PthreadT, sig: i32) -> i32;
@@ -62,8 +60,7 @@ pub unsafe extern "C" fn pthread_getcpuclockid(t: PthreadT, clockid: *mut i32) -
         Ok(x) => x,
         Err(e) => return e,
     };
-    // MAKE_THREAD_CPUCLOCK(tid, CPUCLOCK_SCHED) = (~tid << 3) | 6 (include/linux/posix-timers.h).
-    let cid = ((!(tid as u32)) << 3 | 6) as i32;
+    let cid = abi::thread_cpuclock_sched(tid);
     let mut res = __kernel_timespec { tv_sec: 0, tv_nsec: 0 };
     let r = unsafe { raw::clock_getres(cid, &mut res) };
     if r < 0 {

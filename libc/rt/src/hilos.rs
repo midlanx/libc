@@ -24,6 +24,7 @@
 //! `pthread_t` actúa sobre la isla, devuelve `EINVAL`/`ESRCH`, o va a LLVM sólo con handles de LLVM:
 //! nunca se le pasa a LLVM un handle de Midland.
 
+use crate::abi::TASK_COMM_LEN;
 use crate::sys;
 use core::ffi::{c_char, c_void};
 use midland_uapi::{consts, raw};
@@ -263,7 +264,7 @@ pub unsafe extern "C" fn pthread_setname_np(t: PthreadT, name: *const c_char) ->
     while unsafe { *name.add(len) } != 0 {
         len += 1;
     }
-    if len >= 16 {
+    if len >= TASK_COMM_LEN {
         return ERANGE;
     }
     if t == pthread_self() {
@@ -286,10 +287,10 @@ pub unsafe extern "C" fn pthread_setname_np(t: PthreadT, name: *const c_char) ->
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pthread_getname_np(t: PthreadT, buf: *mut c_char, size: usize) -> i32 {
-    if size < 16 {
+    if size < TASK_COMM_LEN {
         return ERANGE;
     }
-    let mut tmp = [0u8; 17];
+    let mut tmp = [0u8; TASK_COMM_LEN + 1];
     if t == pthread_self() {
         let r = neg(unsafe { raw::prctl(consts::PR_GET_NAME as i32, tmp.as_mut_ptr() as u64, 0, 0, 0) });
         if r != 0 {
@@ -306,7 +307,7 @@ pub unsafe extern "C" fn pthread_getname_np(t: PthreadT, buf: *mut c_char, size:
         if fd < 0 {
             return neg(fd);
         }
-        let n = unsafe { raw::read(fd as u32, tmp.as_mut_ptr(), 16) };
+        let n = unsafe { raw::read(fd as u32, tmp.as_mut_ptr(), TASK_COMM_LEN as u64) };
         unsafe { raw::close(fd as u32) };
         if n < 0 {
             return neg(n);
@@ -318,7 +319,7 @@ pub unsafe extern "C" fn pthread_getname_np(t: PthreadT, buf: *mut c_char, size:
         tmp[n] = 0;
     }
     let mut i = 0;
-    while i < 16 && tmp[i] != 0 {
+    while i < TASK_COMM_LEN && tmp[i] != 0 {
         unsafe { *buf.add(i) = tmp[i] as c_char };
         i += 1;
     }
