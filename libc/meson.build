@@ -70,6 +70,8 @@ c_tests = [
   # Los overlays, los headers de LLVM libc y los del kernel que ahora incluyen, juntos y en los dos órdenes (C23;
   # la versión de C++23 está más abajo).
   ['uapi_includes', 'uapi_includes.c'],
+  # <limits.h> no expone ARG_MAX, LINK_MAX ni NR_OPEN (no son invariantes en Linux).
+  ['limits_kernel', 'limits_kernel.c'],
 ]
 subdir('src/proc')
 subdir('src/kernel')
