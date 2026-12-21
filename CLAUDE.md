@@ -83,8 +83,12 @@ just --justfile <sdk>/share/just/isla.just check-isla build/<binario>
   `libc.a`. `-static -nostdlib`: sólo ejecutables estáticos (`shared_library()` no sirve).
 - **`libmidland-c.a` se rehace como archive normal**: Meson la arma como thin archive (con rutas a `build/libc`), que
   copiado no enlaza. La receta falla si algún `.a` del SDK no empieza con `!<arch>`.
-- **Reproducible**: el orden, los dueños y las fechas del tarball salen del commit (`SOURCE_DATE_EPOCH`); dos
-  corridas dan el mismo sha256.
+- **Sin rutas del build adentro**: LLVM libc y libc++ se compilan con `-ffile-prefix-map=<clon>=/midlanx-libc`
+  (sin eso, `libc.a` y libc++ llevaban la ruta del clon, con el home de quien compila, por `__FILE__` y la
+  información de depuración). `just sdk` falla si algún archivo del SDK lleva la ruta del build.
+- **Reproducible, bit a bit**: el orden, los dueños y las fechas del tarball salen del commit
+  (`SOURCE_DATE_EPOCH`). Medido el 2026-12-20: el mismo commit compilado desde cero en dos directorios distintos da
+  el mismo sha256 del tarball.
 
 Medido el 2026-12-20: un proyecto Meson nuevo, con el SDK extraído en otro directorio, compila un programa en C
 (hilos, `getenv`, stdio, `<linux/futex.h>`) y otro en C++ (`std::thread`, excepciones, `thread_local`,
