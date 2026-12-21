@@ -27,4 +27,5 @@
 #include <linux/mount.h>
 #include <linux/signalfd.h>
 #include <linux/sysinfo.h>
+#include <linux/time_types.h>
 #include <linux/timerfd.h>

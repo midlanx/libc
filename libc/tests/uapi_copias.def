@@ -10,6 +10,17 @@ PAR(PT_GNU_PROPERTY, PT_GNU_PROPERTY, PT_GNU_PROPERTY)
 // include/time.h: TIMER_ABSTIME (linux/time.h choca con struct timespec de LLVM libc).
 PAR(TIMER_ABSTIME, TIMER_ABSTIME, TIMER_ABSTIME)
 
+// include/time.h: struct itimerspec contra struct __kernel_itimerspec (linux/time_types.h). La libc la pasa tal cual a
+// timerfd_settime/timerfd_gettime: tiene que ser idéntica en tamaño, alineación y posición de cada miembro.
+PAR(sizeof(struct itimerspec), sizeof(struct itimerspec), sizeof(struct __kernel_itimerspec))
+PAR(alignof(struct itimerspec), alignof(struct itimerspec), alignof(struct __kernel_itimerspec))
+PAR(offsetof(struct itimerspec, it_interval), offsetof(struct itimerspec, it_interval),
+    offsetof(struct __kernel_itimerspec, it_interval))
+PAR(offsetof(struct itimerspec, it_value), offsetof(struct itimerspec, it_value),
+    offsetof(struct __kernel_itimerspec, it_value))
+PAR(offsetof(struct itimerspec, it_value.tv_nsec), offsetof(struct itimerspec, it_value.tv_nsec),
+    offsetof(struct __kernel_itimerspec, it_value.tv_nsec))
+
 // include/sys/resource.h: PRIO_* (linux/resource.h choca con struct rlimit de LLVM libc).
 PAR(PRIO_PROCESS, PRIO_PROCESS, PRIO_PROCESS)
 PAR(PRIO_PGRP, PRIO_PGRP, PRIO_PGRP)
