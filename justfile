@@ -30,10 +30,21 @@ llvm_sha256  := "922f1817a0df7b1489272d18134ee0087a8b068828f87ac63b9861b1a996588
 # La llave que firmó el release (Douglas Yung, release manager de LLVM 22), de https://releases.llvm.org/release-keys.asc.
 llvm_key     := "FFB3368980F3E6BB5737145A316C56D064CACBA5"
 
+# El compilador fijado: la versión mayor de clang/lld/llvm-* con la que se compila todo acá y que el SDK exige a
+# quien lo use (su cross file pide clang-23, y Meson falla si no está). Los binarios con la versión en el nombre los
+# instalan Fedora y apt.llvm.org (el mismo LLVM 23 del CI de core-generator). isla.just tiene su llvm-nm-23: se
+# cambian juntos.
+llvm_cc := "23"
+cc  := "clang-" + llvm_cc
+cxx := "clang++-" + llvm_cc
+
 # Un clon de midlanx/core-generator al lado de este: la fuente del toolchain y el target de Rust, y del kernel fijado.
 generador := root / ".." / "core-generator"
 # El árbol del kernel del que salen los headers de la UAPI (`make headers_install`).
 kernel := env_var_or_default("MIDLANX_LINUX", generador / "ir" / "linux")
+
+# El contrato de la isla (check-isla): en su propio archivo, porque también viaja en el SDK.
+import 'isla.just'
 
 [private]
 default:
@@ -145,7 +156,7 @@ llvm-libc:
         -DCOMPILER_RT_BUILD_LIBFUZZER=OFF -DCOMPILER_RT_BUILD_PROFILE=OFF \
         -DCOMPILER_RT_BUILD_MEMPROF=OFF -DCOMPILER_RT_BUILD_ORC=OFF -DCOMPILER_RT_BUILD_CTX_PROFILE=OFF \
         -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+        -DCMAKE_C_COMPILER={{cc}} -DCMAKE_CXX_COMPILER={{cxx}} \
         -DLLVM_USE_LINKER=lld \
         -DCMAKE_INSTALL_PREFIX="{{root}}/build/sysroot"
     fi
@@ -169,13 +180,13 @@ libcxx:
     s="$PWD/build/sysroot"
     [[ -f "$s/lib/libc.a" && -f build/llvm-src/runtimes/CMakeLists.txt ]] || { echo "sin LLVM libc — corré 'just llvm-libc'" >&2; exit 1; }
     t=x86_64-unknown-linux-llvm
-    flags="-nostdinc -I$PWD/libc/include -isystem$s/include -idirafter$(clang -print-resource-dir)/include"
+    flags="-nostdinc -I$PWD/libc/include -isystem$s/include -idirafter$({{cc}} -print-resource-dir)/include"
     b=build/libcxx
     if [[ ! -f "$b/build.ninja" ]]; then
       cmake -S build/llvm-src/runtimes -B "$b" -G Ninja \
         -DLLVM_ENABLE_RUNTIMES="libcxx;libcxxabi;libunwind" \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$s" \
-        -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_ASM_COMPILER=clang \
+        -DCMAKE_C_COMPILER={{cc}} -DCMAKE_CXX_COMPILER={{cxx}} -DCMAKE_ASM_COMPILER={{cc}} \
         -DCMAKE_C_COMPILER_TARGET=$t -DCMAKE_CXX_COMPILER_TARGET=$t -DCMAKE_ASM_COMPILER_TARGET=$t \
         -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
         -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" -DCMAKE_ASM_FLAGS="$flags" \
@@ -199,17 +210,17 @@ _cross:
     set -euo pipefail
     cd "{{root}}"
     s="$PWD/build/sysroot"
-    rd="$(clang -print-resource-dir)/include"
+    rd="$({{cc}} -print-resource-dir)/include"
     t=x86_64-unknown-linux-llvm
     mkdir -p build
     cat > build/midland.ini <<EOF
     [binaries]
-    c = 'clang'
-    cpp = 'clang++'
+    c = '{{cc}}'
+    cpp = '{{cxx}}'
     c_ld = 'lld'
     cpp_ld = 'lld'
-    ar = 'llvm-ar'
-    strip = 'llvm-strip'
+    ar = 'llvm-ar-{{llvm_cc}}'
+    strip = 'llvm-strip-{{llvm_cc}}'
     [built-in options]
     c_args = ['--target=$t', '-nostdinc', '-I$PWD/libc/include', '-isystem$s/include', '-idirafter$rd']
     cpp_args = ['--target=$t', '-nostdinc', '-nostdinc++', '-isystem$s/include/c++/v1', '-I$PWD/libc/include', '-isystem$s/include', '-idirafter$rd']
@@ -246,51 +257,6 @@ libc: _cross
     done
     exit $fail
 
-# Contrato del gancho v2.2 R1: en un binario con la isla de la libc, las funciones que reciben un
-# pthread_t tienen que venir de la isla (libc/rt), nunca de libc.a: las de LLVM desreferencian
-# __attrib, y con un handle de un hilo de Midland caerían. Cada función de LLVM libc define, además
-# del nombre de C, su alias C++ con la versión (LLVM_LIBC_FUNCTION: _ZN19__llvm_libc_22_1_8_<n><nombre>E):
-# si ese alias está en el binario, entró el objeto de LLVM. Las que LLVM no tiene (getattr_np,
-# getcpuclockid, kill, *schedparam) tienen que estar definidas igual. thrd_current entra en la lista:
-# la isla lo reemplaza (= pthread_self) sin arrastrar el thrd_current.cpp.o de LLVM.
-# También:
-# - falla sobre un binario sin símbolos (strippeado): no pasa en vacío;
-# - si el binario tiene __cxa_thread_atexit, tiene que ser el de la isla (lleva su aviso), no el de
-#   libc++abi: es la regla del orden de enlace (la isla, libmidland-c.a, ANTES que libc++.a y
-#   libc++abi.a; si no, lld da "duplicate symbol" o toma el de libc++abi).
-[doc("El binario usa las funciones de pthread_t de la isla y no las de LLVM libc")]
-check-isla binario:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    b="{{binario}}"
-    [[ -f "$b" ]] || { echo "FALLA: no existe $b" >&2; exit 1; }
-    syms=$(llvm-nm "$b" 2>/dev/null || true)
-    n=$(grep -c . <<< "$syms" || true)
-    (( n > 100 )) || { echo "FALLA: $b no tiene tabla de símbolos ($n): no se puede verificar (¿strippeado?)" >&2; exit 1; }
-    lista="pthread_equal pthread_join pthread_detach pthread_setname_np pthread_getname_np pthread_getattr_np
-           pthread_getcpuclockid pthread_kill pthread_setschedparam pthread_getschedparam thrd_current thrd_equal
-           thrd_join thrd_detach"
-    malas=0
-    for f in $lista; do
-      alias="_ZN19__llvm_libc_22_1_8_${#f}${f}E"
-      if grep -q " $alias" <<< "$syms"; then
-        echo "FALLA: $f viene de libc.a (está $alias)" >&2; malas=$((malas + 1))
-      elif grep -qE " [TW] $f$" <<< "$syms"; then
-        echo "    $f: de la isla"
-      else
-        echo "    $f: no está en el binario (nadie la usa)"
-      fi
-    done
-    if grep -qE " [TW] __cxa_thread_atexit$" <<< "$syms"; then
-      if grep -qa "thread_local de C++ registrado despu" "$b"; then
-        echo "    __cxa_thread_atexit: de la isla"
-      else
-        echo "FALLA: __cxa_thread_atexit no es el de la isla (orden de enlace: la isla antes que libc++abi)" >&2; malas=$((malas + 1))
-      fi
-    fi
-    (( malas == 0 )) || { echo "FALLA: $malas función(es) de pthread_t de LLVM en $b" >&2; exit 1; }
-    echo "check-isla: OK ($b)"
-
 # El PoC de Mesa del stdio (spec del lock recursivo del FILE, fase 1): ¿radv pierde datos porque exit()
 # no vacía los FILE abiertos o porque fflush(NULL) no vacía todos? Core no tiene Mesa: se re-enlaza el
 # vk_render.o y el radv ya compilados de un checkout de ui (`ui_build` = su build/, sólo lectura) con la
@@ -309,8 +275,8 @@ stdio-mesa-poc ui_build:
     [[ -f "$m/build.ninja" && -f "$ui/radv-tests/vk_render.o" ]] || { echo "falta $m o $ui/radv-tests/vk_render.o" >&2; exit 1; }
     [[ -f build/libc/libmidland-c.a ]] || { echo "falta la libc: just libc" >&2; exit 1; }
     mkdir -p "$out"
-    clang --target=x86_64-unknown-linux-llvm -std=c23 -O2 -Wall -Wextra -Werror -nostdinc -I"$PWD/libc/include" \
-      -isystem"$s/include" -idirafter"$(clang -print-resource-dir)/include" -c tests/stdio/sonda_stdio.c -o "$out/sonda.o"
+    {{cc}} --target=x86_64-unknown-linux-llvm -std=c23 -O2 -Wall -Wextra -Werror -nostdinc -I"$PWD/libc/include" \
+      -isystem"$s/include" -idirafter"$({{cc}} -print-resource-dir)/include" -c tests/stdio/sonda_stdio.c -o "$out/sonda.o"
     read -ra cmd <<< "$(ninja -C "$m" -t commands src/amd/vulkan/libvulkan_radeon.so | tail -1)"
     args=(); skip=0
     for tok in "${cmd[@]:1}"; do
@@ -325,7 +291,7 @@ stdio-mesa-poc ui_build:
     done
     wraps=(); for f in fopen fdopen open_memstream popen fclose pclose fflush fwrite fputs fputc vfprintf fprintf; do wraps+=("-Wl,--wrap=$f"); done
     bin="$out/vk_render_sonda"
-    (cd "$m" && clang++ -o "$bin" "$ui/radv-tests/vk_render.o" "$out/sonda.o" "${wraps[@]}" "${args[@]}")
+    (cd "$m" && {{cxx}} -o "$bin" "$ui/radv-tests/vk_render.o" "$out/sonda.o" "${wraps[@]}" "${args[@]}")
     readelf -lW "$bin" | grep -qE 'INTERP|DYNAMIC' && { echo "FALLA: el binario es dinámico" >&2; exit 1; }
     echo "==> $bin ($(( $(stat -c %s "$bin") / 1048576 )) MB), con $(realpath build/libc/libmidland-c.a) y $s"
     ref=b50ad02b3c1454645abff07376ea3295b27b2a13f0003f9ac3e74d91c2fa620f
@@ -388,7 +354,7 @@ vk-render-core ui_build:
       esac
     done
     bin="$out/vk_render"
-    (cd "$m" && clang++ -o "$bin" "$ui/radv-tests/vk_render.o" "${args[@]}")
+    (cd "$m" && {{cxx}} -o "$bin" "$ui/radv-tests/vk_render.o" "${args[@]}")
     readelf -lW "$bin" | grep -qE 'INTERP|DYNAMIC' && { echo "FALLA: el binario es dinámico" >&2; exit 1; }
     echo "==> $bin, con $PWD/build/libc/libmidland-c.a y $s/lib/libc.a ($(sha256sum "$s/lib/libc.a" | cut -c1-16)…)"
     ref=b50ad02b3c1454645abff07376ea3295b27b2a13f0003f9ac3e74d91c2fa620f
@@ -401,6 +367,116 @@ vk-render-core ui_build:
       [[ $rc == 0 && "$sha" == "$ref" ]] || { echo "FALLA: corrida $i" >&2; exit 1; }
     done
     echo "vk-render-core: OK (el PNG de referencia en 3 de 3)"
+
+# ─────────────────────────────────────────────────────────────
+# El SDK: lo que se publica para compilar contra la libc de Midland, sin clonar este repo ni compilar LLVM. Sólo
+# Meson (William, 2026-12-20: "cmake esta prohibido en midland"): un cross file, nada de toolchain files de CMake.
+# ─────────────────────────────────────────────────────────────
+
+# Arma build/sdk/midlanx-sdk-<VERSION>-x86_64-linux/ y su tarball (.tar.zst) con SHA256SUMS, desde lo compilado:
+#   sysroot/      include (LLVM libc, libc++, los headers del kernel) y lib (crt, libc.a, libm.a, libc++,
+#                 libc++abi, libunwind, los builtins de compiler-rt y libmidland-c.a)
+#   overlays/     los headers de libc/include, que van antes que sysroot/include
+#   share/meson/  el cross file, con rutas relativas a sí mismo (@DIRNAME@): el SDK se extrae donde sea
+#   share/just/   isla.just, el contrato de la isla (check-isla)
+#   licenses/     las de LLVM, la del kernel (los headers de la UAPI, con la Linux-syscall-note) y la de Midland
+# Reproducible: el orden, los dueños y las fechas del tarball salen del commit (SOURCE_DATE_EPOCH).
+[doc("Arma el SDK (sysroot, overlays, cross file de Meson, check-isla) y su tarball con SHA256SUMS")]
+sdk:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "{{root}}"
+    s=build/sysroot; mc=build/libc/libmidland-c.a; src=build/llvm-src
+    for f in "$s/lib/libc.a" "$s/lib/libc++.a" "$s/include/linux/futex.h" "$mc" "$src/libc/LICENSE.TXT"; do
+      [[ -f "$f" ]] || { echo "FALLA: falta $f: corré 'just setup'" >&2; exit 1; }
+    done
+    k="{{kernel}}"
+    [[ -f "$k/COPYING" ]] || { echo "FALLA: falta la licencia del kernel en $k (ver 'just kernel-headers')" >&2; exit 1; }
+    v=$(tr -d '[:space:]' < VERSION)
+    nombre="midlanx-sdk-$v-x86_64-linux"
+    out=build/sdk; d="$out/$nombre"
+    rm -rf -- "${d:?}"; mkdir -p "$d/sysroot/lib" "$d/share/meson" "$d/share/just" "$d/licenses"
+    cp -a "$s/include" "$d/sysroot/"
+    [[ ! -d "$s/share" ]] || cp -a "$s/share" "$d/sysroot/"
+    cp -a "$s"/lib/*.o "$s"/lib/*.a "$d/sysroot/lib/"
+    [[ ! -f "$s/lib/libc++.modules.json" ]] || cp -a "$s/lib/libc++.modules.json" "$d/sysroot/lib/"
+    # Meson arma libmidland-c.a como thin archive (guarda las rutas de los objetos en build/libc, no los objetos):
+    # copiado, no enlaza. Se rehace como archive normal, con los objetos adentro (L: los miembros de otro archive).
+    llvm-ar-{{llvm_cc}} qcsL "$d/sysroot/lib/libmidland-c.a" "$mc"
+    for a in "$d"/sysroot/lib/*.a; do
+      [[ "$(head -c 8 "$a")" == '!<arch>' ]] || { echo "FALLA: $a no es un archive normal (¿thin?): no enlazaría fuera de este build" >&2; exit 1; }
+    done
+    cp -a libc/include "$d/overlays"
+    cp -a isla.just "$d/share/just/"
+    cp -a LICENSE "$d/licenses/midlanx-MPL-2.0.txt"
+    for c in libc compiler-rt libcxx libcxxabi libunwind; do cp -a "$src/$c/LICENSE.TXT" "$d/licenses/llvm-$c.txt"; done
+    cp -a "$k/COPYING" "$d/licenses/linux-COPYING.txt"
+    cp -a "$k/LICENSES/exceptions/Linux-syscall-note" "$d/licenses/linux-syscall-note.txt"
+    kver="$(make -s -C "$k" kernelversion) ($(git -C "$k" rev-parse --short=12 HEAD 2>/dev/null || echo 'sin git'))"
+    commit=$(git rev-parse --short=12 HEAD)
+    t=x86_64-unknown-linux-llvm
+    L="sdk / 'sysroot' / 'lib'"
+    crt0="$L / 'crt1.o', $L / 'crti.o'"
+    fin="$L / 'libc.a', $L / 'libm.a', $L / 'libclang_rt.builtins-x86_64.a', $L / 'crtn.o'"
+    cat > "$d/share/meson/midlanx-x86_64.ini" <<EOF
+    # midlanx-sdk $v ($commit): el cross file de Meson para compilar contra la libc de Midland.
+    #
+    #   meson setup build --cross-file <sdk>/share/meson/midlanx-x86_64.ini
+    #
+    # Todo sale estático, sin glibc y sin nada del host más que el compilador: clang/lld/llvm $(echo {{llvm_cc}}) (los binarios
+    # con la versión en el nombre; si no están, Meson falla). Sólo ejecutables estáticos: LLVM libc no soporta
+    # linking dinámico, así que shared_library() no sirve. Las rutas son relativas a este archivo (@DIRNAME@).
+    # El orden de enlace es el contrato de la isla: libmidland-c.a antes que libc++/libc++abi y que libc.a.
+
+    [constants]
+    sdk = '@DIRNAME@' / '..' / '..'
+    t = '--target=$t'
+
+    [binaries]
+    c = 'clang-{{llvm_cc}}'
+    cpp = 'clang++-{{llvm_cc}}'
+    c_ld = 'lld'
+    cpp_ld = 'lld'
+    ar = 'llvm-ar-{{llvm_cc}}'
+    strip = 'llvm-strip-{{llvm_cc}}'
+
+    [built-in options]
+    c_args = [t, '-nostdlibinc', '-I' + sdk / 'overlays', '-isystem' + sdk / 'sysroot' / 'include']
+    cpp_args = [t, '-nostdlibinc', '-nostdinc++', '-isystem' + sdk / 'sysroot' / 'include' / 'c++' / 'v1', '-I' + sdk / 'overlays', '-isystem' + sdk / 'sysroot' / 'include']
+    c_link_args = [t, '-static', '-nostdlib', $crt0, $L / 'libmidland-c.a', $fin]
+    cpp_link_args = [t, '-static', '-nostdlib', $crt0, $L / 'libmidland-c.a', $L / 'libc++.a', $L / 'libc++abi.a', $L / 'libunwind.a', $fin]
+
+    [host_machine]
+    system = 'linux'
+    cpu_family = 'x86_64'
+    cpu = 'x86_64'
+    endian = 'little'
+    EOF
+    cat > "$d/README.md" <<EOF
+    # midlanx-sdk $v
+
+    La libc de Midland para compilar con Meson: LLVM libc {{llvm_version}} con Scudo, libmidland-c y libc++,
+    estática y sin glibc. De [midlanx/libc](https://github.com/midlanx/libc) en \`$commit\`.
+
+    \`\`\`bash
+    meson setup build --cross-file <este directorio>/share/meson/midlanx-x86_64.ini
+    meson compile -C build
+    just --justfile <este directorio>/share/just/isla.just check-isla build/<binario>   # el contrato de la isla
+    \`\`\`
+
+    - Pide clang, lld y llvm {{llvm_cc}} con la versión en el nombre (\`clang-{{llvm_cc}}\`, \`llvm-ar-{{llvm_cc}}\`…), como los instalan
+      Fedora y apt.llvm.org. Nada más del host.
+    - Sólo ejecutables estáticos: LLVM libc no soporta linking dinámico.
+    - Sólo Meson. CMake no tiene soporte en Midland.
+    - Los headers de la UAPI son los de Linux $kver, el kernel que fija midlanx/core-generator.
+    - Licencias en \`licenses/\`: LLVM (Apache-2.0 con la excepción de LLVM), los headers del kernel (GPL-2.0 con la
+      Linux-syscall-note) y Midland (MPL-2.0).
+    EOF
+    export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+    tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" -C "$out" -cf - "$nombre" \
+      | zstd -q -19 -T0 -o "$out/$nombre.tar.zst" -f
+    (cd "$out" && sha256sum "$nombre.tar.zst" > SHA256SUMS)
+    echo "==> $out/$nombre.tar.zst ($(du -h "$out/$nombre.tar.zst" | cut -f1)): $(cut -c1-16 "$out/SHA256SUMS")…"
 
 # Swift (el toolchain, el runtime, el puente Swift–Rust, swift-exec y sus pruebas) vive en su propio repo desde el
 # 2026-12-02. check-isla, arriba, sigue acá: es el contrato de la isla de la libc, y lo que se enlaza con ella lo
