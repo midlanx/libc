@@ -33,7 +33,8 @@ macOS, que se actualizan con el sistema y no con cada app) está sin decidir. No
   **Pendiente:** que el release de core-generator publique los headers instalados, y que `just kernel-headers` los
   baje de ahí sin clonar el kernel. El kernel sí queda como submódulo en core-generator: el paso `since` recorre la
   historia de git del kernel para saber desde qué versión existe cada ítem, y un tarball no la trae.
-- **`libc/rt`** depende sólo de `midland-uapi` (`=0.1.0-rc.2`: las syscalls, las constantes y los tipos de la UAPI del kernel fijado; no_std y sin dependencias propias) y de `core`, con `build-std`. No tiene números de syscall ni constantes de la UAPI a mano. **Pendiente, bloquea el merge:** rc.2 todavía no está en crates.io. Hasta que lo esté, esta rama no compila en un clon limpio (cargo no resuelve `=0.1.0-rc.2`; el `libc/rt/Cargo.lock` de la rama no lo trae). En cuanto se publique, se regenera `libc/rt/Cargo.lock` con rc.2 y **se commitea en este mismo PR**: `check-no-libc` corre con `--locked` y falla con un lock que no lo tiene. Para probar antes, un `[patch.crates-io]` por ruta a una copia del crate generado con la versión en rc.2, sólo local: ni el `[patch]` ni el lock con la ruta se commitean.
+- **`libc/rt`** depende sólo de `midland-uapi` (`=0.1.0-rc.2`: las syscalls, las constantes y los tipos de la UAPI del kernel fijado; no_std y sin dependencias propias) y de `core`, con `build-std`. No tiene números de syscall ni constantes de la UAPI a mano; lo del kernel que no está en la UAPI instalada (`NSIG` de x86_64, `TASK_COMM_LEN`, `CPUCLOCK_*`) está en `libc/rt/src/abi.rs`, y `uapi_fuente` lo compara con el fuente del kernel. **Pendiente, bloquea el merge:** rc.2 todavía no está en crates.io. Hasta que lo esté, esta rama no compila en un clon limpio (cargo no resuelve `=0.1.0-rc.2`; el `libc/rt/Cargo.lock` de la rama no lo trae). En cuanto se publique, se regenera `libc/rt/Cargo.lock` con rc.2 y **se commitea en este mismo PR**: `check-no-libc` corre con `--locked` y falla con un lock que no lo tiene. Para probar antes, un `[patch.crates-io]` por ruta a una copia del crate generado con la versión en rc.2, sólo local: ni el `[patch]` ni el lock con la ruta se commitean.
+  **Pendiente para core-generator (`exit_group`):** `midland_uapi::raw::exit_group` (y `raw::exit`) terminan en `unreachable_unchecked`; antes de la UAPI la isla caía de `exit_group` a `exit` si volvía, y ahora, si volviera (inferencia, sin medir: un filtro seccomp con `SECCOMP_RET_ERRNO` sobre `exit_group`), sería comportamiento indefinido en vez de un fallo ruidoso (regla 5). La isla no lo puede arreglar sola sin escribir el número de syscall a mano (`nr` es `pub(crate)`). Propuesta: que el generador cierre las syscalls `-> !` con una trampa (`ud2`/abort) en vez de `unreachable_unchecked`, o que exponga el retorno crudo (`exit_group_raw -> isize`) y el número.
 - **El toolchain y el target de Rust**: copias (`rust-toolchain.toml`, `targets/x86_64-unknown-linux-midland.json`)
   de las de core-generator (`rust-toolchain.toml`, `uapi/targets/`); `just check-igual-al-generador` falla si son
   distintas.
@@ -183,8 +184,9 @@ Paquetes del host para compilar: clang, lld y llvm **23** con la versión en el 
   (`libc/tests/uapi_includes.{c,cpp}` lo mide en C23 y C++23). Si el header del kernel choca con el de LLVM libc
   (`elf.h`, `time.h`, `sys/resource.h`, `asm/signal.h`), la copia queda con un comentario del porqué y
   `libc/tests/uapi_copias.c` la compara con el header del kernel en un TU aparte. Si no existe header UAPI
-  (`MNT_*`, `MSG_*`), `libc/tests/uapi_fuente.c` la compara con el fuente del kernel (`just libc` pasa
-  `MIDLANX_LINUX`; sin árbol sale con 77, SKIP).
+  (`MNT_*`, `MSG_*`, `DT_*`, el tamaño del sigset, `MAX_ERRNO`, `CPUCLOCK_*`, y las constantes de `libc/rt/src/abi.rs`),
+  `libc/tests/uapi_fuente.c` la compara con el fuente del kernel (`just libc` pasa `MIDLANX_LINUX`). Sin árbol sale con
+  77 (SKIP): `just libc` termina entonces con 77 después de correr todo, y `just suite` lo muestra como SKIP, no OK.
 - Syscalls por `src/internal/syscall_ret.h`: `midland_syscall()` devuelve -1 y pone `errno`;
   `midland_syscall6()` devuelve el `-errno` crudo, que es lo que necesitan las `pthread_*` (devuelven
   el código de error y no tocan `errno`).

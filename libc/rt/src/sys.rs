@@ -11,8 +11,12 @@ pub fn gettid() -> i32 {
 }
 
 pub fn exit_group(status: i32) -> ! {
-    // `exit_group` no vuelve ni falla (kernel/exit.c): el crate lo declara `-> !`. Antes la isla caía en `exit`
-    // si fallaba; con la UAPI ese camino muerto se fue.
+    // `exit_group` no vuelve (kernel/exit.c: do_group_exit), y el crate lo declara `-> !`. Pero `raw::exit_group`
+    // termina en `unreachable_unchecked`: si la syscall volviera (INFERENCIA, no medido: un filtro seccomp con
+    // SECCOMP_RET_ERRNO sobre exit_group), el resultado sería comportamiento indefinido, no un error ruidoso. Antes
+    // la isla caía en `exit` si fallaba. Hacerlo ruidoso desde acá pediría el número de syscall a mano (`nr` es
+    // `pub(crate)` en el crate) o `raw::exit`, que tiene el mismo `unreachable_unchecked`: depende de core-generator
+    // (propuesta en CLAUDE.md, "Pendiente").
     unsafe { raw::exit_group(status) }
 }
 
