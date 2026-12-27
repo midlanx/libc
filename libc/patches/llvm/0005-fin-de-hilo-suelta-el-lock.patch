@@ -1,0 +1,19 @@
+LLVM libc 22.1.8 (llvm-project ca7933e47d3a), parche de midland-libc 0005: vaciar la lista de fin de hilo suelta su lock.
+
+ThreadAtExitCallbackMgr::call() corre los destructores thread_local de C++ de un hilo y volvía con el lock de la lista
+tomado. LLVM no lo nota porque la llama una sola vez, justo antes de terminar el hilo. La isla (libc/rt) la llama en
+cada vuelta del fin de hilo: un destructor de datos por thread puede registrar un thread_local nuevo (glibc lo corre), y
+con el lock tomado ese registro no volvía nunca.
+
+diff --git a/libc/src/__support/threads/thread.cpp b/libc/src/__support/threads/thread.cpp
+index 9618d782..9d62c492 100644
+--- a/libc/src/__support/threads/thread.cpp
++++ b/libc/src/__support/threads/thread.cpp
+@@ -131,6 +131,7 @@ public:
+       atexit_unit.callback(atexit_unit.obj);
+       mtx.lock();
+     }
++    mtx.unlock();
+   }
+ };
+ 

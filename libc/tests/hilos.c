@@ -1,51 +1,49 @@
-// La isla de la libc en un hilo que no creó LLVM (RFC 0001 §11, pasos 2 y 3; contrato del gancho v2).
-//
-// Cada pieza corre en dos clases de hilo:
-//   midl: un hilo como los de midland-kernel, armado a mano: clone crudo con el TLS según el ABI de ELF
+// Las piezas de la isla de la libc en las dos clases de hilo que hay además del principal (RFC 0001 §11; contrato del
+// gancho v2):
+//   rust: un hilo como los de Rust de midlanx-core, armado a mano: clone crudo con el TLS según el ABI de ELF
 //         x86_64 (PT_TLS copiado con la fórmula de lld, %fs:0 = self, canario en %fs:0x28 copiado del
 //         principal, la marca "MIDLAND!" en %fs:0x10), pila alineada, CLEARTID para el join, y al
-//         terminar la función, el gancho midland_guest_thread_exit (contrato v2 §1);
-//   llvm: pthread_create de LLVM libc.
+//         terminar la función, el gancho midland_guest_thread_exit (contrato v2 §1). Los de verdad, en rust_c.c;
+//   c:    pthread_create (midlanx-core).
 // Cada caso corre en un proceso propio (una caída no tapa a las otras) y el principal compara con lo
-// esperado. El mismo fuente con -DCONTROL_LLVM, enlazado con LLVM libc pura (sin libmidland-c), es el
-// control: tiene que fallar donde falla LLVM.
+// esperado. El mismo fuente con -DCONTROL_LLVM, enlazado con LLVM libc pura (sin libmidland-c; ahí pthread_create es el
+// de LLVM), es el control: tiene que fallar donde falla LLVM.
 //
 //    1 gettid                el del kernel
-//    2 pthread_self          no nulo, fijo, distinto del principal; en llvm, el de pthread_create
+//    2 pthread_self          no nulo, fijo, distinto del principal; en c, el de pthread_create
 //    3 pthread_equal         igual a sí mismo, distinto del principal
 //    4 rwlock                EDEADLK, EBUSY, ETIMEDOUT, EPERM, y 2×200000 bajo contención
 //    5 fin de hilo           un dato por thread y un thread_local de C++ (__cxa_thread_atexit_impl,
 //                            lo que llama libc++abi) corren al terminar
-//    6 Scudo                 malloc en el hilo, fin de hilo, TLS y pila liberados, primer malloc del principal
-//    7 Scudo sin gancho      lo mismo en midl sin el gancho: control, uso de memoria liberada
-//    8 Scudo tardío          el primer malloc del hilo está en un thread_local registrado antes del primer
-//                            setspecific (e_scudo_late de la auditoría de tsd.c)
-//    9 pthread_exit          llvm: corren los destructores; midl: aborta ruidoso (contrato v2 §4)
-//   10 valor de pthread_exit en el join (llvm): falla de LLVM libc, linux/thread.cpp:514-515
+//    6 malloc                malloc en el hilo, fin de hilo, TLS y pila liberados, primer malloc del principal
+//    7 fin sin gancho        el caso 5 en rust sin el gancho: control, los destructores no corren (F)
+//    8 malloc tardío         el primer malloc del hilo está en un thread_local registrado antes del primer
+//                            setspecific
+//    9 pthread_exit          c: corren los destructores; rust: aborta ruidoso (contrato v2 §4)
+//   10 valor de pthread_exit en el join (c). LLVM lo pierde (linux/thread.cpp:514-515)
 //   11 setname/getname       del propio hilo y desde el principal sobre su handle (Mesa: u_thread.c:101)
 //   12 pthread_spin          EDEADLK, EBUSY, EPERM
 //   13 fork                  desde el hilo, con los handlers de pthread_atfork
-//   16 LLVM: ThreadAtExitCallbackMgr::call() vuelve con su mutex tomado (la isla cuenta con eso; si una
-//      versión nueva de LLVM lo cambia, este caso avisa): después de call(), __cxa_thread_atexit_impl
-//      se tiene que trabar (SIGALRM a los 2 s)
-//   17 thrd_current en dos hilos de Midland vivos a la vez: distintos, e iguales a su pthread_self (en
+//   14 join y detach        rust: con el hilo vivo, EINVAL (es de su JoinHandle). c: lo que no se puede (el principal,
+//                            uno mismo, uno soltado, atributos malos) da su error y no se cae
+//   15 la marca              %fs:0x10 vale "MIDLAND!" en los dos y 0 en el principal; el handle empieza con "MIDLAND!"
+//                            en rust y con "MIDTHRD!" en c
+//   16 ThreadAtExitCallbackMgr::call() de LLVM suelta su lock (libc/patches/llvm/0005): después de call(),
+//      __cxa_thread_atexit_impl vuelve. Sin el parche se traba (SIGALRM a los 2 s)
+//   17 thrd_current en dos hilos de Rust vivos a la vez: distintos, e iguales a su pthread_self (en
 //      LLVM pura los dos dan {NULL} y resultan "iguales": la falla de la auditoría, Q2)
-//   18 __cxa_thread_atexit (el de la isla): un thread_local registrado corre en el fin de hilo; uno
-//      registrado desde un destructor de TSD: en midl (el gestor ya se vació) avisa por stderr, no corre
-//      y no traba; en llvm corre (la lista de LLVM sigue vaciándose)
+//   18 __cxa_thread_atexit (el de la isla): un thread_local registrado corre en el fin de hilo, y también uno
+//      registrado desde un destructor de TSD, como en glibc
 //   19 MAX_RUNS (64): un destructor de TSD que registra un thread_local que vuelve a poner el valor,
 //      para siempre: el fin de hilo termina igual (tope por hilo), sin colgarse
 //   20 rwlock con preferencia de escritores (PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP): la isla no
 //      la implementa; init devuelve 0, avisa por stderr (una vez) y el lock anda con la de lectores
 //      (auditoría del paso 2+3 v2). LLVM pura no avisa: el control da F
-//   15 la marca: %fs:0x10 vale "MIDLAND!" exacto en midl y 0 en llvm; el handle de la isla empieza
-//      con la marca, el de LLVM no
-//   14 join y detach de un handle de la isla, con el hilo vivo: EINVAL (un pthread_t de Midland no
-//      vale después del join de Midland: su TLS se libera con la pila)
 //   21 el lock recursivo del FILE (libc/patches/llvm/0001-0002) en el hilo: flockfile dos veces, fputs y
 //      fprintf adentro, dos funlockfile; y el principal lo toma después. El dueño del lock es la
-//      dirección del TLS del hilo, no el tid de LLVM: en un hilo de Midland el `self` de LLVM es nulo y
+//      dirección del TLS del hilo, no el tid de LLVM: fuera del principal el `self` de LLVM es nulo y
 //      leer su tid daría SIGSEGV. Colgado = SIGALRM (T)
+//   22 un thread_local registrado en un atexit: ya no va a correr, avisa por stderr y exit() termina
 #define _GNU_SOURCE
 #include <elf.h>
 #include <errno.h>
@@ -80,7 +78,7 @@ extern int __cxa_thread_atexit(void (*)(void *), void *, void *) __attribute__((
 extern void *llvm_mgr(void) __asm__("_ZN19__llvm_libc_22_1_8_8internal30get_thread_atexit_callback_mgrEv");
 extern void llvm_mgr_call(void *) __asm__("_ZN19__llvm_libc_22_1_8_23ThreadAtExitCallbackMgr4callEv");
 
-// ---- el hilo "de Midland", armado a mano ----
+// ---- el hilo "de Rust", armado a mano ----
 static const Elf64_Phdr *pt_tls(void) {
   const Elf64_Phdr *ph = (const Elf64_Phdr *)getauxval(AT_PHDR); unsigned long n = getauxval(AT_PHNUM);
   for (unsigned long i = 0; i < n; i++) if (ph[i].p_type == PT_TLS) return &ph[i];
@@ -110,23 +108,23 @@ static int (*cuerpo)(void);
 static volatile int resultado = -99;
 static int con_gancho;
 static int (*cuerpo2)(void);
-static int hilo_midl2(void *a) { (void)a; cuerpo2(); if (midland_guest_thread_exit) midland_guest_thread_exit();
+static int hilo_rust2(void *a) { (void)a; cuerpo2(); if (midland_guest_thread_exit) midland_guest_thread_exit();
   for (;;) sc(SYS_exit, 0, 0, 0, 0, 0); }
-static int hilo_midl(void *a) { (void)a;
+static int hilo_rust(void *a) { (void)a;
   resultado = cuerpo();
   if (con_gancho && midland_guest_thread_exit) midland_guest_thread_exit();
   for (;;) sc(SYS_exit, 0, 0, 0, 0, 0); }
 
 static pthread_t visto; static volatile int publicado, seguir;
-// Corre `f` en un hilo midl; `mientras` (si no es nulo) corre en el principal con el hilo vivo.
-static int en_midl2(int (*f)(void), int gancho, int (*mientras)(void)) {
+// Corre `f` en un hilo rust; `mientras` (si no es nulo) corre en el principal con el hilo vivo.
+static int en_rust2(int (*f)(void), int gancho, int (*mientras)(void)) {
   cuerpo = f; con_gancho = gancho;
   char *pila = mmap(0, PILA, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
   uintptr_t tp = armar_tls();
   long fl = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM | CLONE_SETTLS
           | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID;
   long r; register long r10 __asm__("r10") = (long)&ctid; register long r8 __asm__("r8") = (long)tp;
-  void **sp = (void **)(pila + PILA); *--sp = 0; *--sp = 0; *--sp = (void *)hilo_midl;
+  void **sp = (void **)(pila + PILA); *--sp = 0; *--sp = 0; *--sp = (void *)hilo_rust;
   __asm__ volatile("syscall\n test %%rax,%%rax\n jnz 1f\n pop %%rax\n xor %%edi,%%edi\n call *%%rax\n ud2\n 1:"
                    : "=a"(r) : "a"(SYS_clone), "D"(fl), "S"(sp), "d"((long)&ctid), "r"(r10), "r"(r8) : "rcx", "r11", "memory");
   if (r < 0) return 90;
@@ -137,20 +135,20 @@ static int en_midl2(int (*f)(void), int gancho, int (*mientras)(void)) {
   munmap(tls_mem, tls_len);
   return m ? m : resultado;
 }
-static int en_midl(int (*f)(void), int gancho) { return en_midl2(f, gancho, 0); }
+static int en_rust(int (*f)(void), int gancho) { return en_rust2(f, gancho, 0); }
 
 static void *trampolin(void *a) { return (void *)(intptr_t)((int (*)(void))a)(); }
-static pthread_t ultimo_llvm;
-static int en_llvm2(int (*f)(void), int (*mientras)(void)) {
+static pthread_t ultimo_c;
+static int en_c2(int (*f)(void), int (*mientras)(void)) {
   pthread_t t; void *rv;
   if (pthread_create(&t, 0, trampolin, (void *)f)) return 91;
-  ultimo_llvm = t;
+  ultimo_c = t;
   int m = mientras ? mientras() : 0;
   if (pthread_join(t, &rv)) return 92;
   return m ? m : (int)(intptr_t)rv;
 }
-static int en_llvm(int (*f)(void)) { return en_llvm2(f, 0); }
-static int correr(int midl, int (*f)(void)) { return midl ? en_midl(f, 1) : en_llvm(f); }
+static int en_c(int (*f)(void)) { return en_c2(f, 0); }
+static int correr(int rust, int (*f)(void)) { return rust ? en_rust(f, 1) : en_c(f); }
 
 // ---- las piezas ----
 static pthread_t principal;
@@ -223,11 +221,11 @@ static int c_rwlock_pref(void) {
   return pthread_rwlock_destroy(&l) ? 59 : 0;
 }
 
-static int c4(int midl) {
+static int c4(int rust) {
   contador = 0;
   pthread_t t;
   if (pthread_create(&t, 0, competir, 0)) return 93;
-  int r = correr(midl, c_rwlock);
+  int r = correr(rust, c_rwlock);
   pthread_join(t, 0);
   if (r) return r;
   return contador == 400000 ? 0 : 10;
@@ -303,27 +301,71 @@ static int join_desde_principal(void) {
   return r == EINVAL && d == EINVAL ? 0 : 15;
 }
 
-static int c_marca_midl(void) {
+static int c_marca_rust(void) {
   uint64_t m; __asm__("mov %%fs:0x10,%0" : "=r"(m));
   if (m != 0x4d49444c414e4421ull) return 1;
   pthread_t h = pthread_self();
   if (*(const uint64_t *)h.__attrib != 0x4d49444c414e4421ull) return 2;
   return 0;
 }
-static int c_marca_llvm(void) {
+static uint64_t marca_principal = 1;
+static int c_marca_c(void) {
   uint64_t m; __asm__("mov %%fs:0x10,%0" : "=r"(m));
-  if (m != 0) return 1;
+  if (m != 0x4d49444c414e4421ull) return 1;
   pthread_t h = pthread_self();
-  if (*(const uint64_t *)h.__attrib == 0x4d49444c414e4421ull) return 2;
+  if (*(const uint64_t *)h.__attrib != 0x4d49445448524421ull) return 2; // "MIDTHRD!"
+  return marca_principal == 0 ? 0 : 3;
+}
+
+// 14, en c: los errores de join, detach y create.
+static volatile int soltado;
+static void *t_soltado(void *a) { (void)a; __atomic_store_n(&soltado, 1, __ATOMIC_RELEASE); return 0; }
+static void *t_join_principal(void *a) { (void)a;
+  return (void *)(intptr_t)(pthread_join(principal, 0) == EINVAL && pthread_detach(principal) == 0 ? 0 : 1); }
+static void *t_join_mismo(void *a) { (void)a; return (void *)(intptr_t)(pthread_join(pthread_self(), 0) == EDEADLK ? 0 : 1); }
+static void *t_espera(void *a) { (void)a; while (!__atomic_load_n(&seguir, __ATOMIC_ACQUIRE)) sc(SYS_sched_yield, 0, 0, 0, 0, 0); return 0; }
+static int t_c11(void *a) { return *(int *)a; }
+static int c_errores_de_join(void) {
+  pthread_t t; void *rv;
+  if (pthread_create(&t, 0, t_join_principal, 0) || pthread_join(t, &rv) || rv) return 60;
+  if (pthread_create(&t, 0, t_join_mismo, 0) || pthread_join(t, &rv) || rv) return 61;
+  if (pthread_create(&t, 0, t_espera, 0) || pthread_detach(t)) return 62;
+  if (pthread_join(t, 0) != EINVAL || pthread_detach(t) != EINVAL) return 63; // soltado, y vivo todavía
+  __atomic_store_n(&seguir, 1, __ATOMIC_RELEASE);
+  pthread_attr_t a;
+  pthread_attr_init(&a);
+  if (pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED) || pthread_create(&t, &a, t_soltado, 0)) return 64;
+  while (!__atomic_load_n(&soltado, __ATOMIC_ACQUIRE)) sc(SYS_sched_yield, 0, 0, 0, 0, 0);
+  a.__stacksize = 1; // setstacksize no deja: a mano
+  if (pthread_create(&t, &a, t_soltado, 0) != EINVAL) return 65;
+  thrd_t h; int menos = -7, res = 0;
+  if (thrd_create(&h, t_c11, &menos) != thrd_success || thrd_join(h, &res) != thrd_success || res != -7) return 66;
   return 0;
 }
 
-// 16: después de call(), el mutex del gestor queda tomado: un registro nuevo se traba.
+// 22: exit() ya corrió los thread_local del principal; el que registra un atexit no va a correr.
+static int p22[2];
+static void atexit_que_registra(void) {
+  __cxa_thread_atexit(dtor_cxx, 0, 0);
+  char b[256] = {0};
+  ssize_t n = read(p22[0], b, sizeof b - 1);
+  if (n <= 0 || !strstr(b, "su destructor no va a correr")) salir(70);
+}
+static int c_aviso_en_exit(void) {
+  if (!__cxa_thread_atexit) return 30; // LLVM pura: no hay
+  if (pipe(p22)) return 71;
+  dup2(p22[1], 2);
+  sc(SYS_alarm, 5, 0, 0, 0, 0); // colgado = SIGALRM
+  atexit(atexit_que_registra);
+  exit(0);
+}
+
+// 16: después de call(), un registro nuevo tiene que volver.
 static int c_call_mutex(void) {
   llvm_mgr_call(llvm_mgr());
-  sc(SYS_alarm, 2, 0, 0, 0, 0); // si se traba, SIGALRM mata el proceso (lo esperado)
+  sc(SYS_alarm, 2, 0, 0, 0, 0); // si se traba, SIGALRM mata el proceso
   __cxa_thread_atexit_impl(dtor_cxx, 0, 0);
-  return 0; // no se trabó: LLVM cambió call()
+  return 0;
 }
 
 // 17: dos hilos de Midland vivos a la vez.
@@ -347,7 +389,7 @@ static int lanzar_otro(void) { // corre en el principal mientras vive el primer 
           | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID;
   long r; register long r10 __asm__("r10") = (long)&ctid2; register long r8 __asm__("r8") = (long)tp;
   cuerpo2 = c_dos1;
-  void **sp = (void **)(pila + PILA); *--sp = 0; *--sp = 0; *--sp = (void *)hilo_midl2;
+  void **sp = (void **)(pila + PILA); *--sp = 0; *--sp = 0; *--sp = (void *)hilo_rust2;
   __asm__ volatile("syscall\n test %%rax,%%rax\n jnz 1f\n pop %%rax\n xor %%edi,%%edi\n call *%%rax\n ud2\n 1:"
                    : "=a"(r) : "a"(SYS_clone), "D"(fl), "S"(sp), "d"((long)&ctid2), "r"(r10), "r"(r8) : "rcx", "r11", "memory");
   if (r < 0) return 90;
@@ -389,90 +431,92 @@ static int c_stdio(void) {
   return 0;
 }
 
-static int caso(int c, int midl) {
+static int caso(int c, int rust) {
   principal = pthread_self();
   pthread_key_create(&clave, dtor_tsd);
   int r;
   switch (c) {
-  case 1: return correr(midl, c_gettid);
-  case 2: r = correr(midl, c_self);
-          if (!r && !midl && visto.__attrib != ultimo_llvm.__attrib) return 4;
+  case 1: return correr(rust, c_gettid);
+  case 2: r = correr(rust, c_self);
+          if (!r && !rust && visto.__attrib != ultimo_c.__attrib) return 4;
           return r;
-  case 3: return correr(midl, c_equal);
-  case 4: return c4(midl);
-  case 20: return correr(midl, c_rwlock_pref);
-  case 5: r = correr(midl, c_fin);
+  case 3: return correr(rust, c_equal);
+  case 4: return c4(rust);
+  case 20: return correr(rust, c_rwlock_pref);
+  case 5: r = correr(rust, c_fin);
           if (r) return r;
           return 12 * !(tsd_corrio && cxx_corrio) + tsd_corrio + 2 * cxx_corrio - 3 * (tsd_corrio && cxx_corrio);
-  case 6: r = correr(midl, c_malloc); if (r) return r; return c_malloc();
-  case 7: r = en_midl(c_malloc, 0); if (r) return r; return c_malloc();
-  case 8: r = correr(midl, c_tardio); if (r) return r;
+  case 6: r = correr(rust, c_malloc); if (r) return r; return c_malloc();
+  case 7: r = en_rust(c_fin, 0); if (r) return r; return tsd_corrio && cxx_corrio ? 0 : 12;
+  case 8: r = correr(rust, c_tardio); if (r) return r;
           if (!tardio_corrio) return 16; // el destructor tardío no corrió
           return c_malloc();
-  case 9: r = correr(midl, c_exit);
+  case 9: r = correr(rust, c_exit);
           return (tsd_corrio && cxx_corrio) ? 0 : 12;
-  case 10: r = en_llvm(c_exit); return r == 42 ? 0 : 11;
-  case 11: return midl ? en_midl2(c_nombre, 1, nombre_desde_principal) : en_llvm2(c_nombre, nombre_desde_principal);
-  case 12: pthread_spin_init(&sp, 0); return correr(midl, c_spin);
-  case 13: pthread_atfork(a_prep, a_padre, a_hijo); return correr(midl, c_fork);
-  case 14: return en_midl2(c_join_isla, 1, join_desde_principal);
-  case 15: return midl ? en_midl(c_marca_midl, 1) : en_llvm(c_marca_llvm);
+  case 10: r = en_c(c_exit); return r == 42 ? 0 : 11;
+  case 11: return rust ? en_rust2(c_nombre, 1, nombre_desde_principal) : en_c2(c_nombre, nombre_desde_principal);
+  case 12: pthread_spin_init(&sp, 0); return correr(rust, c_spin);
+  case 13: pthread_atfork(a_prep, a_padre, a_hijo); return correr(rust, c_fork);
+  case 14: return rust ? en_rust2(c_join_isla, 1, join_desde_principal) : c_errores_de_join();
+  case 15: __asm__("mov %%fs:0x10,%0" : "=r"(marca_principal));
+           return rust ? en_rust(c_marca_rust, 1) : en_c(c_marca_c);
   case 16: return c_call_mutex();
-  case 17: return en_midl2(c_dos0, 1, lanzar_otro);
+  case 17: return en_rust2(c_dos0, 1, lanzar_otro);
   case 19: pthread_key_create(&clave_pp, pp_tsd_dtor);
            sc(SYS_alarm, 10, 0, 0, 0, 0); // colgado = SIGALRM
-           r = en_llvm(c_pingpong);
+           r = en_c(c_pingpong);
            if (r) return r;
            { char l[96]; snprintf(l, sizeof l, "  [ping-pong: %d destructores de TSD, %d thread_local]", pp_tsd, pp_cxx); say(l); }
            return pp_tsd >= 1 && pp_tsd <= 64 ? 0 : 40;
   case 21: f21 = fopen("/dev/null", "w");
            if (!f21) return 50;
            sc(SYS_alarm, 5, 0, 0, 0, 0); // colgado = SIGALRM
-           r = correr(midl, c_stdio);
+           r = correr(rust, c_stdio);
            if (r) return r;
            flockfile(f21); fputs("principal\n", f21); funlockfile(f21); // el hilo lo soltó del todo
            return fclose(f21) == 0 ? 0 : 51;
   case 18: pthread_key_create(&clave_registra, dtor_que_registra);
-           r = correr(midl, c_cxa);
+           r = correr(rust, c_cxa);
            if (r) return r;
            if (!cxx_corrio) return 31;          // el thread_local registrado antes corrió
-           // midl: el gestor ya se vació; el tardío avisa por stderr y no corre (y no traba).
-           // llvm: la lista de LLVM sigue vaciándose: el tardío corre (como en glibc).
-           return midl ? (tardio_tl_corrio ? 32 : 0) : (tardio_tl_corrio ? 0 : 33);
+           return tardio_tl_corrio ? 0 : 33;    // y el registrado por un destructor de TSD, también
+  case 22: return c_aviso_en_exit();
   }
   return 99;
 }
 
 int main(int argc, char **argv) {
   prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
-  if (argc == 3) salir(caso(atoi(argv[1]), argv[2][0] == 'm'));
+  if (argc == 3) salir(caso(atoi(argv[1]), argv[2][0] == 'r'));
   static const char *nombre[] = {"", "gettid", "pthread_self", "pthread_equal", "rwlock", "fin de hilo (TSD + C++)",
-                                 "Scudo", "Scudo sin gancho (control)", "Scudo tardío", "pthread_exit",
+                                 "malloc", "fin de hilo sin gancho (control)", "malloc tardío", "pthread_exit",
                                  "valor de pthread_exit (join)", "setname/getname", "pthread_spin", "fork + atfork",
-                                 "join/detach de un handle de la isla", "la marca MIDLAND!",
-                                 "call() deja el mutex tomado (LLVM)", "thrd_current en 2 hilos de Midland",
+                                 "join/detach: los errores", "la marca del hilo",
+                                 "call() suelta su lock (0005)", "thrd_current en 2 hilos de Midland",
                                  "__cxa_thread_atexit y su aviso", "MAX_RUNS (ping-pong TSD/C++)",
-                                 "rwlock: preferencia de escritores", "stdio: lock recursivo del FILE"};
+                                 "rwlock: preferencia de escritores", "stdio: lock recursivo del FILE", "thread_local en un atexit: aviso"};
   // A anda · S SIGSEGV · B SIGABRT · T SIGALRM (trabado) · F falla (rc != 0, sin señal) · X cualquier falla · - no aplica
 #ifdef CONTROL_LLVM
-  static const char *esperado[2] = {"-SFSSFSSFSXSSSSS-FF-FA",  // midl: todo lo que lee el self de LLVM; sin gancho no corre nada
-                                    "-AAAAAS-SAFAAA-AT-FTFA"};  // 20: LLVM no avisa · 19: se traba (estado S, 0 de CPU): un destructor de TSD registra un thread_local y call() dejó su mutex tomado (doc 10)   // llvm: Scudo (una pasada) y el valor de pthread_exit
+  // rust: falla todo lo que lee el self de LLVM. c: el valor de pthread_exit (10), los errores de join (14), la marca
+  // (15), el __cxa_thread_atexit de la isla (18, 22) y el aviso del rwlock (20).
+  static const char *esperado[2] = {"-SFSSFAFFSXSSSSS-FF-FAF",
+                                    "-AAAAAA-AAFAAAXFA-FAFAF"};
 #else
-  static const char *esperado[2] = {"-AAAAAASAB-AAAAA-AA-AA",
-                                    "-AAAAAA-AAFAAA-AT-AAAA"};   // 10: falla de LLVM libc (no se arregla acá)
+  static const char *esperado[2] = {"-AAAAAAFAB-AAAAA-AA-AA-",
+                                    "-AAAAAA-AAAAAAAAA-AAAAA"};
 #endif
   int malos = 0;
   for (int k = 0; k < 2; k++)
-    for (int c = 1; c <= 21; c++) {
+    for (int c = 1; c <= 22; c++) {
       char e = esperado[k][c];
       if (e == '-') continue;
       pid_t p = fork();
-      if (p == 0) { char n[4]; snprintf(n, sizeof n, "%d", c); char *av[] = {argv[0], n, k ? "llvm" : "midl", 0}; execv("/proc/self/exe", av); _exit(98); }
+      if (p == 0) { char n[4]; snprintf(n, sizeof n, "%d", c); char *av[] = {argv[0], n, k ? "c" : "rust", 0}; execv("/proc/self/exe", av); _exit(98); }
       int st; waitpid(p, &st, 0);
       char o = WIFSIGNALED(st) ? (WTERMSIG(st) == 11 ? 'S' : WTERMSIG(st) == 6 ? 'B' : WTERMSIG(st) == 14 ? 'T' : '?') : (WEXITSTATUS(st) ? 'F' : 'A');
       int ok = e == 'X' ? o != 'A' : o == e;
       char linea[200];
-      snprintf(linea, sizeof linea, "%-5s %2d %-30s %s obtenido %c (esperado %c)", k ? "llvm" : "midl", c, nombre[c], ok ? "ok   " : "FALLA", o, e);
+      snprintf(linea, sizeof linea, "%-5s %2d %-30s %s obtenido %c (esperado %c)", k ? "c" : "rust", c, nombre[c], ok ? "ok   " : "FALLA", o, e);
       say(linea);
       if (!ok || o == 'F' || o == '?') { snprintf(linea, sizeof linea, "  [rc %d, señal %d]", WIFEXITED(st) ? WEXITSTATUS(st) : -1, WIFSIGNALED(st) ? WTERMSIG(st) : 0); say(linea); }
       say("\n");

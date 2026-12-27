@@ -48,3 +48,12 @@ thrd_current
 midland_swift_stdout_lock
 midland_swift_stdout_unlock
 midland_swift_stdout_write
+malloc
+free
+calloc
+realloc
+aligned_alloc
+posix_memalign
+malloc_usable_size
+pthread_create
+thrd_create

@@ -1,62 +1,37 @@
-//! Las funciones de libmidland-c (C) que reciben un `pthread_t` y leían `ThreadAttributes` de LLVM:
-//! `pthread_kill`, `pthread_getcpuclockid` y `pthread_getattr_np`. La pública está acá; con un
-//! handle de un hilo de Midland actúa sobre la isla, y sólo con un handle de LLVM llama a la de C
-//! (`__midland_llvm_*`, src/kernel/pthread_{kill,clock,stack}.c). Nunca le pasa a LLVM un handle de
-//! Midland (contrato del gancho v2.1 §4).
+//! `pthread_kill`, `pthread_getcpuclockid` y `pthread_getattr_np`, que LLVM libc 22.1.8 no tiene. Las piden libdispatch
+//! (despertar a sus workers), Mesa (`util_queue_get_thread_time_nano`) y el runtime de Swift (los límites de la pila).
 
-use crate::hilos::{self, PthreadT};
+use crate::abi::{self, NSIG, PthreadAttr};
+use crate::hilos::{self, Handle, PthreadT};
+use crate::nucleo::{RawInfo, midlanx_thread_info};
+use crate::sched::tid_of;
 use crate::sys;
-use core::ffi::c_void;
+use core::mem::MaybeUninit;
 use midland_uapi::{consts, raw, types::__kernel_timespec};
 
 const ESRCH: i32 = consts::ESRCH as i32;
 const EINVAL: i32 = consts::EINVAL as i32;
-use crate::abi::{self, NSIG};
 
 unsafe extern "C" {
-    fn __midland_llvm_pthread_kill(t: PthreadT, sig: i32) -> i32;
-    fn __midland_llvm_pthread_getcpuclockid(t: PthreadT, clockid: *mut i32) -> i32;
-    fn __midland_llvm_pthread_getattr_np(t: PthreadT, attr: *mut c_void) -> i32;
-    fn __midland_stack_por_mapeo(attr: *mut c_void) -> i32;
+    /// src/kernel/pthread_stack.c: la pila del hilo que llama, por su mapeo en /proc/self/maps.
+    fn __midland_stack_por_mapeo(attr: *mut PthreadAttr) -> i32;
 }
 
-/// El tid de un hilo de Midland vivo, por su handle de la isla.
-fn tid_midland(t: PthreadT) -> Result<i32, i32> {
-    if t == hilos::pthread_self() {
-        return Ok(sys::gettid());
-    }
-    match hilos::own(t) {
-        // SAFETY: un handle de la isla apunta al PerThread de un hilo vivo.
-        Some(p) => match unsafe { (*p).tid } {
-            x if x > 0 => Ok(x),
-            _ => Err(ESRCH),
-        },
-        None => Err(ESRCH),
-    }
-}
-
+/// La señal 0 sólo pregunta si el hilo existe.
 #[unsafe(no_mangle)]
 pub extern "C" fn pthread_kill(t: PthreadT, sig: i32) -> i32 {
-    if hilos::own(t).is_none() {
-        return unsafe { __midland_llvm_pthread_kill(t, sig) };
-    }
     if !(0..=NSIG).contains(&sig) {
         return EINVAL;
     }
-    let tid = match tid_midland(t) {
-        Ok(x) => x,
-        Err(e) => return e,
-    };
-    let pid = unsafe { raw::getpid() } as i32;
-    sys::errno_de(unsafe { raw::tgkill(pid, tid, sig) })
+    match tid_of(t) {
+        Ok(tid) => sys::errno_de(unsafe { raw::tgkill(raw::getpid() as i32, tid, sig) }),
+        Err(e) => e,
+    }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pthread_getcpuclockid(t: PthreadT, clockid: *mut i32) -> i32 {
-    if hilos::own(t).is_none() {
-        return unsafe { __midland_llvm_pthread_getcpuclockid(t, clockid) };
-    }
-    let tid = match tid_midland(t) {
+    let tid = match tid_of(t) {
         Ok(x) => x,
         Err(e) => return e,
     };
@@ -70,15 +45,30 @@ pub unsafe extern "C" fn pthread_getcpuclockid(t: PthreadT, clockid: *mut i32) -
     0
 }
 
-/// Con un handle de Midland: el del hilo que llama sale del mapeo de su pila; el de otro hilo de
-/// Midland, `ESRCH` (la isla no sabe dónde está su pila: la armó midland-kernel).
+/// La pila de un hilo de C la sabe midlanx-core, desde cualquier hilo. La del principal y la de uno de Rust salen de su
+/// mapeo, que sólo se puede medir desde adentro: la de otro da `ESRCH`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pthread_getattr_np(t: PthreadT, attr: *mut c_void) -> i32 {
-    if hilos::own(t).is_none() {
-        return unsafe { __midland_llvm_pthread_getattr_np(t, attr) };
+pub unsafe extern "C" fn pthread_getattr_np(t: PthreadT, attr: *mut PthreadAttr) -> i32 {
+    match hilos::de_quien(t) {
+        Handle::C(r) => {
+            let mut i = MaybeUninit::<RawInfo>::uninit();
+            // SAFETY: un handle de un hilo vivo (POSIX).
+            let i = unsafe {
+                midlanx_thread_info(r, i.as_mut_ptr());
+                i.assume_init()
+            };
+            unsafe {
+                *attr = PthreadAttr {
+                    detachstate: i.attr.detached,
+                    stack: i.attr.stack,
+                    stacksize: i.attr.stack_size,
+                    guardsize: i.attr.guard_size,
+                }
+            };
+            0
+        }
+        Handle::Nulo => ESRCH,
+        _ if t != hilos::pthread_self() => ESRCH,
+        _ => unsafe { __midland_stack_por_mapeo(attr) },
     }
-    if t != hilos::pthread_self() {
-        return ESRCH;
-    }
-    unsafe { __midland_stack_por_mapeo(attr) }
 }

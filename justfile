@@ -2,8 +2,8 @@
 #
 #   just              lista las recetas
 #
-# midlanx-libc: LLVM libc 22.1.8 en full build con Scudo, la parte C23 (libc/) y la isla en Rust (libc/rt), y libc++
-# sobre ella. Lo compilado de acá (build/sysroot y build/libc/libmidland-c.a) y los overlays de libc/include los usan
+# midlanx-libc: LLVM libc 22.1.8 en full build, la parte C23 (libc/) y la isla en Rust (libc/rt) sobre midlanx-core, y
+# libc++ sobre ella. Lo compilado de acá (build/sysroot, build/libc/libmidland-c.a y build/libc/libmidlanx-core.a) y los overlays de libc/include los usan
 # midlanx/core (las pruebas que se enlazan con C), el runtime de Swift y lo que se enlace con C.
 #
 # Desde un clon limpio, en orden: just llvm-fetch · kernel-headers · llvm-libc · libcxx · libc (o `just setup`).
@@ -15,7 +15,8 @@
 # - Los headers de la UAPI del kernel salen del release de midlanx/core-generator (UAPI.headers.tar.zst, con el sha256
 #   fijado acá): son la salida de `make headers_install` del mismo kernel del que sale midland-uapi, y su CI los compara
 #   con los tipos de Rust. Compilar la libc no pide un árbol del kernel.
-# - libc/rt (la isla en Rust) depende sólo de midland-uapi (la UAPI del kernel fijado) y de core, con build-std.
+# - libc/rt (la isla en Rust) depende sólo de midland-uapi (la UAPI del kernel fijado) y de core, con build-std. Los
+#   hilos y el malloc los llama por ABI de C: los pone midlanx-core, por git y con el commit fijado (libc/core).
 #
 # Regla: acá no hay scripts .sh sueltos. Todo comando del proyecto vive en un justfile.
 
@@ -113,13 +114,13 @@ kernel-headers:
     echo "==> headers de la UAPI de core-generator {{uapi_version}}: $(tar --zstd -tf "$dl/$tar" | grep -c '\.h$')"
 
 # ─────────────────────────────────────────────────────────────
-# La libc: LLVM libc (full build, Scudo) + la parte C23 + la isla en Rust, y libc++ sobre ella.
+# La libc: LLVM libc (full build) + la parte C23 + la isla en Rust, y libc++ sobre ella.
 # ─────────────────────────────────────────────────────────────
 
 # Compila LLVM libc en full build y la instala en build/sysroot (headers, libc.a, crt1.o).
-# malloc es Scudo (compiler-rt), el allocator endurecido de LLVM: en full build no hay otro.
-# Scudo cuelga de COMPILER_RT_BUILD_SANITIZERS: apagarlo deja la libc sin malloc/free.
-[doc("Compila e instala LLVM libc (full build, Scudo, builtins) en build/sysroot")]
+# Sin Scudo: esta libc.a no define malloc ni free. Los pone la isla (libc/rt/src/memoria.rs) con el malloc de
+# midlanx-core, el único heap del proceso.
+[doc("Compila e instala LLVM libc (full build, sin malloc, y los builtins) en build/sysroot")]
 llvm-libc:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -163,15 +164,14 @@ llvm-libc:
     # Un build configurado antes sobre otro fuente (otra copia de LLVM) o sin el prefix map: cmake no deja cambiarle
     # el fuente y no recompila por un cambio de flags en la caché, así que se empieza de nuevo.
     if [[ -f "$b/CMakeCache.txt" ]] && { ! grep -q "^CMAKE_HOME_DIRECTORY:INTERNAL=$PWD/$src/runtimes$" "$b/CMakeCache.txt" \
-         || ! grep -qF -- "$pm" "$b/CMakeCache.txt"; }; then
+         || ! grep -qF -- "$pm" "$b/CMakeCache.txt" || ! grep -q '^LLVM_LIBC_INCLUDE_SCUDO:.*=OFF$' "$b/CMakeCache.txt"; }; then
       echo "==> $b estaba configurado sobre otro fuente o con otros flags: se borra y se configura de nuevo"
       rm -rf "$b"
     fi
     if [[ ! -f "$b/build.ninja" ]]; then
       cmake -S "$src/runtimes" -B "$b" -G Ninja \
         -DLLVM_ENABLE_RUNTIMES="libc;compiler-rt" -DLLVM_LIBC_FULL_BUILD=ON \
-        -DLLVM_LIBC_INCLUDE_SCUDO=ON -DCOMPILER_RT_BUILD_SCUDO_STANDALONE_WITH_LLVM_LIBC=ON \
-        -DCOMPILER_RT_BUILD_GWP_ASAN=OFF -DCOMPILER_RT_SCUDO_STANDALONE_BUILD_SHARED=OFF \
+        -DLLVM_LIBC_INCLUDE_SCUDO=OFF -DCOMPILER_RT_BUILD_SANITIZERS=OFF -DCOMPILER_RT_BUILD_GWP_ASAN=OFF \
         -DCOMPILER_RT_BUILD_XRAY=OFF \
         -DCOMPILER_RT_BUILD_LIBFUZZER=OFF -DCOMPILER_RT_BUILD_PROFILE=OFF \
         -DCOMPILER_RT_BUILD_MEMPROF=OFF -DCOMPILER_RT_BUILD_ORC=OFF -DCOMPILER_RT_BUILD_CTX_PROFILE=OFF \
@@ -262,7 +262,7 @@ _cross:
 
 # Compila la parte C23 (libc/, Meson) contra LLVM libc, corre sus tests y verifica que los
 # binarios no tocan glibc: estáticos, sin PT_INTERP ni PT_DYNAMIC, sin NEEDED.
-# libc/rt (Rust) depende sólo de midland-uapi y de core, con build-std.
+# libc/rt (Rust) depende sólo de midland-uapi y de core, con build-std; libc/core es midlanx-core para el enlace.
 [doc("Compila la parte C23 (libc/), corre sus tests y verifica que los binarios sean estáticos")]
 libc: _cross
     #!/usr/bin/env bash
@@ -416,9 +416,9 @@ vk-render-core ui_build:
 
 # Arma build/sdk/midlanx-sdk-<VERSION>-x86_64-linux/ y su tarball (.tar.zst) con SHA256SUMS, desde lo compilado:
 #   sysroot/      include (LLVM libc, libc++, los headers del kernel) y lib (crt, libc.a, libm.a, libc++,
-#                 libc++abi, libunwind, los builtins de compiler-rt y libmidland-c.a)
+#                 libc++abi, libunwind, los builtins de compiler-rt, libmidland-c.a y libmidlanx-core.a)
 #   overlays/     los headers de libc/include, que van antes que sysroot/include
-#   share/meson/  el cross file, con rutas relativas a sí mismo (@DIRNAME@): el SDK se extrae donde sea
+#   share/meson/  el cross file, con rutas relativas a sí mismo (@DIRNAME@): el SDK se extrae donde sea; y con-rust.ini
 #   share/just/   isla.just, el contrato de la isla (check-isla)
 #   licenses/     las de LLVM, la del kernel (los headers de la UAPI, con la Linux-syscall-note; la copia de LICENSES/)
 #                 y la de Midland
@@ -428,8 +428,8 @@ sdk:
     #!/usr/bin/env bash
     set -euo pipefail
     cd "{{root}}"
-    s=build/sysroot; mc=build/libc/libmidland-c.a; src=build/llvm-src
-    for f in "$s/lib/libc.a" "$s/lib/libc++.a" "$s/include/linux/futex.h" "$mc" "$src/libc/LICENSE.TXT"; do
+    s=build/sysroot; mc=build/libc/libmidland-c.a; core=build/libc/libmidlanx-core.a; src=build/llvm-src
+    for f in "$s/lib/libc.a" "$s/lib/libc++.a" "$s/include/linux/futex.h" "$mc" "$core" "$src/libc/LICENSE.TXT"; do
       [[ -f "$f" ]] || { echo "FALLA: falta $f: corré 'just setup'" >&2; exit 1; }
     done
     v=$(tr -d '[:space:]' < VERSION)
@@ -443,9 +443,10 @@ sdk:
     # Meson arma libmidland-c.a como thin archive (guarda las rutas de los objetos en build/libc, no los objetos):
     # copiado, no enlaza. Se rehace como archive normal, con los objetos adentro (L: los miembros de otro archive).
     llvm-ar-{{llvm_cc}} qcsL "$d/sysroot/lib/libmidland-c.a" "$mc"
+    cp -a "$core" "$d/sysroot/lib/"
     # Ninguna ruta del build adentro: el SDK no puede depender de dónde se compiló ni publicar el home de nadie.
-    if rutas=$(grep -rlaF -- "$PWD" "$d"); then
-      echo "FALLA: el SDK lleva la ruta del build ($PWD) en:" >&2; echo "$rutas" | sed 's/^/    /' >&2; exit 1
+    if rutas=$(grep -rlaF -e "$PWD" -e "$HOME/" -- "$d"); then
+      echo "FALLA: el SDK lleva rutas de esta máquina ($PWD o $HOME) en:" >&2; echo "$rutas" | sed 's/^/    /' >&2; exit 1
     fi
     for a in "$d"/sysroot/lib/*.a; do
       [[ "$(head -c 8 "$a")" == '!<arch>' ]] || { echo "FALLA: $a no es un archive normal (¿thin?): no enlazaría fuera de este build" >&2; exit 1; }
@@ -471,10 +472,13 @@ sdk:
     # con la versión en el nombre; si no están, Meson falla). Sólo ejecutables estáticos: LLVM libc no soporta
     # linking dinámico, así que shared_library() no sirve. Las rutas son relativas a este archivo (@DIRNAME@).
     # El orden de enlace es el contrato de la isla: libmidland-c.a antes que libc++/libc++abi y que libc.a.
+    # libmidlanx-core.a son los hilos y el malloc. Un programa con Rust de Midland trae su propia midlanx-core (con la
+    # feature c-abi) y no puede llevar dos: suma --cross-file <sdk>/share/meson/con-rust.ini, que la saca.
 
     [constants]
     sdk = '@DIRNAME@' / '..' / '..'
     t = '--target=$t'
+    midlanx_core = [$L / 'libmidlanx-core.a']
 
     [binaries]
     c = 'clang-{{llvm_cc}}'
@@ -487,8 +491,8 @@ sdk:
     [built-in options]
     c_args = [t, '-nostdlibinc', '-I' + sdk / 'overlays', '-isystem' + sdk / 'sysroot' / 'include']
     cpp_args = [t, '-nostdlibinc', '-nostdinc++', '-isystem' + sdk / 'sysroot' / 'include' / 'c++' / 'v1', '-I' + sdk / 'overlays', '-isystem' + sdk / 'sysroot' / 'include']
-    c_link_args = [t, '-static', '-nostdlib', $crt0, $L / 'libmidland-c.a', $fin]
-    cpp_link_args = [t, '-static', '-nostdlib', $crt0, $L / 'libmidland-c.a', $L / 'libc++.a', $L / 'libc++abi.a', $L / 'libunwind.a', $fin]
+    c_link_args = [t, '-static', '-nostdlib', $crt0, $L / 'libmidland-c.a'] + midlanx_core + [$fin]
+    cpp_link_args = [t, '-static', '-nostdlib', $crt0, $L / 'libmidland-c.a'] + midlanx_core + [$L / 'libc++.a', $L / 'libc++abi.a', $L / 'libunwind.a', $fin]
 
     [host_machine]
     system = 'linux'
@@ -496,10 +500,16 @@ sdk:
     cpu = 'x86_64'
     endian = 'little'
     EOF
+    cat > "$d/share/meson/con-rust.ini" <<EOF
+    # Para un programa con Rust de Midland, después de midlanx-x86_64.ini: la midlanx-core es la que trae ese Rust, con
+    # la feature c-abi. Con la del SDK además, el enlace falla (duplicate symbol: midlanx_core_heap).
+    [constants]
+    midlanx_core = []
+    EOF
     cat > "$d/README.md" <<EOF
     # midlanx-sdk $v
 
-    La libc de Midland para compilar con Meson: LLVM libc {{llvm_version}} con Scudo, libmidland-c y libc++,
+    La libc de Midland para compilar con Meson: LLVM libc {{llvm_version}}, libmidland-c, midlanx-core y libc++,
     estática y sin glibc. De [midlanx/libc](https://github.com/midlanx/libc) en \`$commit\`.
 
     \`\`\`bash
@@ -512,6 +522,8 @@ sdk:
       Fedora y apt.llvm.org. Nada más del host.
     - Sólo ejecutables estáticos: LLVM libc no soporta linking dinámico.
     - Sólo Meson. CMake no tiene soporte en Midland.
+    - Los hilos y el malloc son los de midlanx-core (\`libmidlanx-core.a\`), uno solo por programa. Si el programa ya trae
+      midlanx-core porque tiene Rust de Midland, sumá \`--cross-file <este directorio>/share/meson/con-rust.ini\`.
     - Los headers de la UAPI son los de Linux $kver, del release {{uapi_version}} de midlanx/core-generator.
     - Licencias en \`licenses/\`: LLVM (Apache-2.0 con la excepción de LLVM), los headers del kernel (GPL-2.0 con la
       Linux-syscall-note) y Midland (MPL-2.0).

@@ -8,8 +8,6 @@ sources += files(
   'inotify.c',
   'memfd.c',
   'mount.c',
-  'pthread_kill.c',
-  'pthread_clock.c',
   'pthread_stack.c',
   'semaphore.c',
   'signal.c',

@@ -1,0 +1,33 @@
+# midlanx-core como biblioteca para un binario sin Rust de Midland (C, C++ o Swift): el malloc y los hilos sobre los que
+# se monta la libc (libc/rt/src/nucleo.rs). Meson la arma como libmidlanx-core.a, con sólo los símbolos de exports.txt.
+#
+# Un binario con Rust de Midland NO la usa: trae su propia midlanx-core, con la feature c-abi prendida. Dos copias no
+# enlazan (las dos definen midlanx_core_heap): serían dos heaps.
+[package]
+name = "midlanx-core-c"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["staticlib"]
+
+[features]
+default = ["c-abi"]
+c-abi = ["midlanx-core/c-abi"]
+# Hace de app en Rust de Midland en las pruebas rust_c y dos_core (libc/meson.build).
+prueba = []
+
+[dependencies]
+midlanx-core = { git = "https://github.com/midlanx/core", rev = "80ffb359fd45df88ce619879af10dfa92b823072", features = ["rt"] }
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+debug = false
+
+[profile.dev]
+panic = "abort"
+
+[workspace]

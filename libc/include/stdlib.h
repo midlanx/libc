@@ -12,7 +12,7 @@
 
 __BEGIN_C_DECLS
 
-// posix_memalign ya está en libc.a de LLVM; faltaba sólo la declaración. Sin __NOEXCEPT a
+// posix_memalign la define libc/rt (memoria.rs); LLVM libc no la declara. Sin __NOEXCEPT a
 // propósito: el <mm_malloc.h> de clang la redeclara sin especificación de excepciones en C++, y
 // dos declaraciones distintas no compilan.
 int posix_memalign(void **, size_t, size_t);

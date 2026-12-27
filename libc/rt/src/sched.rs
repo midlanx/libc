@@ -6,38 +6,32 @@
 //!
 //! El tid de cada handle:
 //! - el del hilo que llama: `gettid` directo al kernel;
-//! - un handle propio (hilo que LLVM no creó, [`crate::hilos`]): el tid que anotó su `pthread_self`;
-//! - el handle de **otro** hilo de LLVM: el tid está sólo en su `ThreadAttributes` (lo escribe el
-//!   kernel con `CLONE_PARENT_SETTID`, `linux/thread.cpp:303`). LLVM no lo expone por ninguna función
-//!   pública (su `pthread_equal` y `pthread_getname_np` lo leen por dentro). Se lee en
-//!   `LLVM_TID_OFFSET`, y el test `llvm_layout` (libc/tests) lo compara con `offsetof` contra el
-//!   header de LLVM fijado: si una versión nueva lo mueve, la suite falla.
-//!
-//! Ya no usa `pthread_equal` de LLVM (`Thread::operator==` desreferenciaba el `self` nulo del hilo
-//! que llama: `linux/thread.cpp:383-385`, medido en `vk_render` desde un hilo crudo).
+//! - un hilo de C: lo sabe midlanx-core;
+//! - uno de Rust de Midland: el que anotó su `pthread_self`;
+//! - el principal: su tid es el pid del proceso.
 
-use crate::hilos::{self, PthreadT};
+use crate::hilos::{self, Handle, PthreadT};
+use crate::nucleo::{RawInfo, midlanx_thread_info};
 use crate::sys;
 use core::ffi::c_void;
 use midland_uapi::{consts, raw, types::sched_param};
 
 const ESRCH: i32 = consts::ESRCH as i32;
 
-/// `offsetof(ThreadAttributes, tid)` en LLVM libc 22.1.8, x86_64 (verificado por `llvm_layout`).
-pub const LLVM_TID_OFFSET: usize = 0x34;
-
 pub(crate) fn tid_of(t: PthreadT) -> Result<i32, i32> {
-    if t.attrib.is_null() {
-        return Err(ESRCH);
-    }
     if t == hilos::pthread_self() {
         return Ok(sys::gettid());
     }
-    let tid = match hilos::own(t) {
-        // SAFETY: un handle propio apunta al PerThread de un hilo vivo (el que llama lo garantiza).
-        Some(p) => unsafe { (*p).tid },
-        // SAFETY: un handle de LLVM apunta a su ThreadAttributes (ver LLVM_TID_OFFSET).
-        None => unsafe { (t.attrib as *const u8).add(LLVM_TID_OFFSET).cast::<i32>().read_volatile() },
+    let tid = match hilos::de_quien(t) {
+        Handle::Nulo => 0,
+        Handle::Principal => unsafe { raw::getpid() as i32 },
+        // SAFETY: los dos apuntan a un hilo vivo (el que llama lo garantiza).
+        Handle::Rust(p) => unsafe { (*p).tid },
+        Handle::C(r) => unsafe {
+            let mut i = core::mem::MaybeUninit::<RawInfo>::uninit();
+            midlanx_thread_info(r, i.as_mut_ptr());
+            i.assume_init().tid as i32
+        },
     };
     if tid > 0 { Ok(tid) } else { Err(ESRCH) }
 }

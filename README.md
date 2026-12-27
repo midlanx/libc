@@ -1,8 +1,8 @@
 # midlanx/libc
 
-`midlanx-libc`, la libc de la isla para Mesa, libc++ y el runtime de Swift: LLVM libc 22.1.8 con Scudo, más lo que le
-falta en C23 y en Rust (`libc/`), y libc++ sobre ella. Estática, sin glibc y sin nada de la distro. El código de
-Midland en Rust no la usa: habla con el kernel por [`midland-uapi`](https://crates.io/crates/midland-uapi) y
+`midlanx-libc`, la libc de la isla para Mesa, libc++ y el runtime de Swift: LLVM libc 22.1.8, más lo que le falta
+en C23 y en Rust (`libc/`), y libc++ sobre ella. Los hilos y el malloc son los de `midlanx-core`, los mismos del Rust de
+Midland. Estática, sin glibc y sin nada de la distro. El código de Midland en Rust no la usa: habla con el kernel por [`midland-uapi`](https://crates.io/crates/midland-uapi) y
 [`midlanx-core`](https://github.com/midlanx/core).
 
 Sin submódulos: LLVM sale del tarball de su release, con el sha256 fijado y la firma GPG verificada, y los headers del
@@ -20,15 +20,16 @@ sin él sale SKIP.
 
 ## El SDK
 
-`just sdk` arma `midlanx-sdk-<versión>-x86_64-linux.tar.zst`: el sysroot, `libmidland-c.a`, los overlays de headers,
-un cross file de Meson y `check-isla`. Un proyecto en C o C++ con Meson compila contra la libc de Midland así:
+`just sdk` arma `midlanx-sdk-<versión>-x86_64-linux.tar.zst`: el sysroot, `libmidland-c.a`, `libmidlanx-core.a`, los
+overlays de headers, un cross file de Meson y `check-isla`. Un proyecto en C o C++ con Meson compila contra la libc de Midland así:
 
 ```bash
 meson setup build --cross-file midlanx-sdk-<versión>-x86_64-linux/share/meson/midlanx-x86_64.ini
 ```
 
 Pide clang, lld y llvm 23 (`clang-23`, `llvm-ar-23`…) y nada más del host. Sólo ejecutables estáticos, y sólo Meson:
-CMake no tiene soporte en Midland.
+CMake no tiene soporte en Midland. Un programa que además tiene Rust de Midland ya trae su `midlanx-core`, y en un
+binario va una sola: suma `--cross-file …/share/meson/con-rust.ini`.
 
 ## Cómo arranca Midland sin un círculo
 
@@ -44,7 +45,7 @@ kernel sale del IR de [core-generator](https://github.com/midlanx/core-generator
 Lo que un binario necesita además del kernel (arranque, memoria, hilos y locks, el fin, las fallas) se escribe una
 sola vez, en Rust y sobre el kernel: el núcleo del runtime, hoy en `midlanx-core`. Encima hay dos contratos: el de
 Midland (Rust, con ownership) y el de POSIX (la ABI de C, que es esta libc). La libc depende del runtime, nunca al
-revés; los dos heaps son el mismo malloc con dos instancias.
+revés. El heap es uno solo por proceso: lo que pide Rust lo puede liberar C, y al revés.
 
 **La semántica de POSIX no se filtra al núcleo** (William, 2026-12-02). POSIX trae obligaciones que el contrato de
 Midland no quiere: un `pthread_t` para cualquier hilo (incluso los que no creó), los destructores de datos por hilo

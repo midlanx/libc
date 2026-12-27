@@ -1,6 +1,9 @@
-# El runtime de la isla de la libc, en Rust: lo que LLVM libc 22.1.8 hace mal en el arranque, los
-# threads y la salida, y que piden Mesa, libc++ y el runtime de Swift. NO es parte de Midland: el
-# código de Midland no usa la libc (RFC 0001 §10). Nombre provisorio: lo decide William.
+# El runtime de la isla de la libc, en Rust: los hilos y el malloc de C sobre midlanx-core, y lo que LLVM libc
+# 22.1.8 hace mal en el fin de hilo y la salida, que piden Mesa, libc++ y el runtime de Swift. El Rust de Midland no
+# usa la libc (RFC 0001 §10). Nombre provisorio: lo decide William.
+#
+# No depende de midlanx-core acá: lo llama por sus símbolos midlanx_* (src/nucleo.rs). Con la dependencia, su copia
+# quedaría adentro de libc-rt.o y una app en Rust de Midland tendría dos heaps. La copia va aparte: libc/core.
 [package]
 name = "libc-rt"
 version = "0.0.0"
@@ -14,12 +17,6 @@ crate-type = ["staticlib"]
 [dependencies]
 # La UAPI del kernel fijado (syscalls, constantes, tipos): la isla no copia nada de ella. Sin dependencias, no_std.
 midland-uapi = "=0.1.0-rc.2"
-
-[features]
-# El control de la parte 10 de libc/tests/tsd.c (meson: tsd_control_q1): deshace SÓLO el arreglo Q1 de
-# ensure_registered (la salida temprana con cxx_drained o in_exit), que es lo que faltaba en el v1. Con
-# él, exit() se cuelga y la parte 10 tiene que dar COLGADO; si no, la parte 10 no prueba nada.
-control-q1 = []
 
 [profile.release]
 panic = "abort"

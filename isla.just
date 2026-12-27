@@ -20,10 +20,12 @@ isla_nm := "llvm-nm-23"
 # - falla sobre un binario sin símbolos (strippeado): no pasa en vacío;
 # - si el binario tiene __cxa_thread_atexit, tiene que ser el de la isla (lleva su aviso), no el de
 #   libc++abi: es la regla del orden de enlace (la isla, libmidland-c.a, ANTES que libc++.a y
-#   libc++abi.a; si no, lld da "duplicate symbol" o toma el de libc++abi).
+#   libc++abi.a; si no, lld da "duplicate symbol" o toma el de libc++abi);
+# - los hilos y el malloc son los de midlanx-core, y hay uno solo: falla si pthread_create o thrd_create son los de LLVM,
+#   si malloc y free vienen de otro lado, si quedó algo de Scudo o si no hay exactamente una midlanx-core.
 # [no-cd]: el binario se busca desde donde se llama a just, no desde el directorio de este archivo.
 [no-cd]
-[doc("El binario usa las funciones de pthread_t de la isla y no las de LLVM libc")]
+[doc("El binario usa los hilos y el malloc de la isla, no los de LLVM libc, y una sola midlanx-core")]
 check-isla binario:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -34,7 +36,8 @@ check-isla binario:
     (( n > 100 )) || { echo "FALLA: $b no tiene tabla de símbolos ($n): no se puede verificar (¿strippeado?)" >&2; exit 1; }
     lista="pthread_equal pthread_join pthread_detach pthread_setname_np pthread_getname_np pthread_getattr_np
            pthread_getcpuclockid pthread_kill pthread_setschedparam pthread_getschedparam thrd_current thrd_equal
-           thrd_join thrd_detach"
+           thrd_join thrd_detach pthread_create pthread_exit thrd_create thrd_exit
+           malloc free calloc realloc aligned_alloc"
     malas=0
     for f in $lista; do
       alias="_ZN19__llvm_libc_22_1_8_${#f}${f}E"
@@ -53,5 +56,13 @@ check-isla binario:
         echo "FALLA: __cxa_thread_atexit no es el de la isla (orden de enlace: la isla antes que libc++abi)" >&2; malas=$((malas + 1))
       fi
     fi
-    (( malas == 0 )) || { echo "FALLA: $malas función(es) de pthread_t de LLVM en $b" >&2; exit 1; }
+    if grep -q 'scudo' <<< "$syms"; then
+      echo "FALLA: hay un segundo malloc, Scudo: $(grep -c scudo <<< "$syms") símbolos" >&2; malas=$((malas + 1))
+    fi
+    # La isla llama al malloc por midlanx_malloc; cada midlanx-core define midlanx_core_heap. Dos no enlazan, pero si a
+    # una la hicieron local (objcopy), el enlace no lo ve: se cuentan todas.
+    cores=$(grep -cE ' [A-Za-z] midlanx_core_heap$' <<< "$syms" || true)
+    if (( cores == 1 )); then echo "    midlanx-core: una"
+    else echo "FALLA: hay $cores midlanx-core en el binario, y tiene que haber una" >&2; malas=$((malas + 1)); fi
+    (( malas == 0 )) || { echo "FALLA: $malas problema(s) en $b" >&2; exit 1; }
     echo "check-isla: OK ($b)"

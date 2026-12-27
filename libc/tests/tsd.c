@@ -5,21 +5,21 @@
 // separado (si no, la primera que se cae tapa a las otras). Sin argumentos corren todas.
 //
 //  1. Los destructores se repiten mientras quede un valor no nulo, hasta 4 pasadas (POSIX).
-//  2. Scudo: un thread usa malloc y muere; el primer malloc del principal no puede caerse.
+//  2. Un thread usa malloc y muere; el primer malloc del principal no puede caerse (con Scudo se caía).
 //  3. Una clave borrada deja de devolver valores viejos, aunque se vuelva a crear en el mismo lugar.
 //  4. tss_* devuelve los valores del header (thrd_success no es 0).
 //  5. exit() no corre los destructores de los datos por thread: lo mira un atexit.
 //  6. Un valor puesto desde un destructor thread_local registrado ANTES del primer setspecific
 //     (LLVM corre esa lista de atrás para adelante) también corre su destructor.
-//  7. Scudo, tardío: el primer malloc del thread está en ese destructor thread_local.
+//  7. El primer malloc del thread está en ese destructor thread_local.
 //  8. exit() vacía stdout: un printf sin \n antes de exit tiene que llegar (C11 7.22.4.4).
 // 10. exit() no se cuelga si un atexit o un destructor estático pone un valor no nulo después de
-//     vaciar el gestor de C++ (auditoría del paso 2+3, Q1): con timeout de 5 s.
+//     vaciar el gestor de C++: con timeout de 5 s.
 //  9. exit() vacía un fopen sin fclose (C11 7.22.4.4). Fue una falla conocida hasta la lista de los
 //     FILE abiertos (libc/patches/llvm/0003) y el exit() de la isla que la vacía con fflush(NULL); los
 //     casos completos están en tests/stdio_exit.c.
 //
-// El control con LLVM libc pura falla en 1, 2, 3, 4, 5, 7 y 8, y pasa la 6
+// El control con LLVM libc pura, entonces con Scudo, fallaba en 1, 2, 3, 4, 5, 7 y 8, y pasaba la 6
 // (docs/medidas/rfc/midland-tsd-auditoria.txt).
 
 #include <fcntl.h>
@@ -44,7 +44,7 @@ static int failures;
   } while (0)
 
 // Que el compilador no pueda borrar malloc/free (clang los elimina si el resultado no se usa, y
-// así una prueba anterior "no fallaba" sin llamar nunca a Scudo).
+// así una prueba anterior "no fallaba" sin llamar nunca al malloc).
 static void *(*volatile real_malloc)(size_t) = malloc;
 static void (*volatile real_free)(void *) = free;
 static void touch_malloc(void) {
@@ -61,7 +61,7 @@ static pthread_key_t key_iter;
 static int iter_calls;
 static void dtor_iter(void *v) {
   iter_calls++;
-  pthread_setspecific(key_iter, v); // vuelve a poner su valor, como hace Scudo
+  pthread_setspecific(key_iter, v); // vuelve a poner su valor
 }
 static void *thread_iter(void *a) {
   (void)a;
@@ -265,12 +265,7 @@ static void part10(void) {
   if (!listo) { kill(pid, SIGKILL); waitpid(pid, &st, 0); }
   printf("10. setspecific en un atexit y en un destructor estático después de exit: %s\n",
          listo ? (WIFEXITED(st) && WEXITSTATUS(st) == 0 ? "salió (rc 0)" : "salió con error") : "COLGADO (5 s)");
-#ifdef CONTROL_Q1
-  // El control (meson: tsd_control_q1): la isla sin el arreglo Q1. Tiene que colgarse.
-  CHECK(!listo, "control Q1: exit() no se colgó sin el arreglo; la parte 10 no discrimina");
-#else
-  CHECK(listo && WIFEXITED(st) && WEXITSTATUS(st) == 0, "exit() se colgó o falló (Q1)");
-#endif
+  CHECK(listo && WIFEXITED(st) && WEXITSTATUS(st) == 0, "exit() se colgó o falló");
 }
 
 int main(int argc, char **argv) {

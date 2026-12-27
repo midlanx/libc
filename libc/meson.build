@@ -59,6 +59,7 @@ c_tests = [
   ['headers_gnu', 'headers_gnu.c'],
   ['ld80', 'ld80.c'],
   ['tsd', 'tsd.c'],
+  ['memoria', 'memoria.c'],
   ['hilos', 'hilos.c'],
   ['wait_macros', 'wait_macros.c'],
   ['salida_swift', 'salida_swift.c'],
@@ -77,14 +78,20 @@ subdir('src/proc')
 subdir('src/kernel')
 
 subdir('src/math/ld80')
-# El runtime de la isla en Rust (libc/rt): datos por thread y exit(). Se arma como un solo objeto
+# Las rutas de esta máquina no entran en lo compilado (los panics de Rust las guardan): va al SDK, que se publica.
+# Se suman a los rustflags del .cargo/config.toml de cada crate.
+cargo_build = 'RUSTC_BOOTSTRAP=1 cargo build --release --quiet --config "build.rustflags=[' + \
+  '\'--remap-path-prefix=$HOME=/build\', \'--remap-path-prefix=$(rustc --print sysroot)=/rust\', ' + \
+  '\'--remap-path-prefix=$1=/midlanx-libc\']"'
+
+# El runtime de la isla en Rust (libc/rt): hilos, malloc, datos por thread y exit(). Se arma como un solo objeto
 # con ld -r que deja globales sólo los símbolos de C de exports.txt, para que no choque con el Rust
 # de una app en el mismo binario. Cargo decide si hace falta recompilar.
 rt_obj = custom_target('libc-rt',
   output: 'libc-rt.o',
   input: files('rt/exports.txt'),
   command: [find_program('sh'), '-c',
-    '(cd "$1/rt" && CARGO_TARGET_DIR="$2/rt-target" RUSTC_BOOTSTRAP=1 cargo build --release --quiet)' +
+    '(cd "$1/rt" && CARGO_TARGET_DIR="$2/rt-target" ' + cargo_build + ')' +
     ' && ld.lld -r --whole-archive "$2/rt-target/x86_64-unknown-linux-midland/release/liblibc_rt.a" -o "$2/libc-rt-todo.o"' +
     ' && llvm-objcopy --keep-global-symbols="$3" "$2/libc-rt-todo.o" "$4"',
     'sh', meson.current_source_dir(), meson.current_build_dir(), '@INPUT@', '@OUTPUT@'],
@@ -92,19 +99,18 @@ rt_obj = custom_target('libc-rt',
 
 midland_c = static_library('midland-c', sources, rt_obj, include_directories: inc, link_whole: ld80_lib)
 
-# El control de la parte 10 de tests/tsd.c: la isla con `--features control-q1` (deshace el arreglo Q1
-# de ensure_registered). Mismo comando, otro directorio de Cargo y otro objeto.
-rt_obj_q1 = custom_target('libc-rt-control-q1',
-  output: 'libc-rt-control-q1.o',
-  input: files('rt/exports.txt'),
+# midlanx-core para los binarios sin Rust de Midland (libc/core): el malloc y los hilos que usa la isla. Aparte, no
+# adentro de libmidland-c.a: una app con Rust de Midland trae la suya, y en un binario hay una sola.
+core_lib = custom_target('midlanx-core',
+  output: 'libmidlanx-core.a',
+  input: files('core/exports.txt'),
   command: [find_program('sh'), '-c',
-    '(cd "$1/rt" && CARGO_TARGET_DIR="$2/rt-target-q1" RUSTC_BOOTSTRAP=1 cargo build --release --quiet --features control-q1)' +
-    ' && ld.lld -r --whole-archive "$2/rt-target-q1/x86_64-unknown-linux-midland/release/liblibc_rt.a" -o "$2/libc-rt-q1-todo.o"' +
-    ' && llvm-objcopy --keep-global-symbols="$3" "$2/libc-rt-q1-todo.o" "$4"',
+    '(cd "$1/core" && CARGO_TARGET_DIR="$2/core-target" ' + cargo_build + ')' +
+    ' && ld.lld -r --whole-archive "$2/core-target/x86_64-unknown-linux-midland/release/libmidlanx_core_c.a" -o "$2/midlanx-core-todo.o"' +
+    ' && llvm-objcopy --keep-global-symbols="$3" "$2/midlanx-core-todo.o" "$2/midlanx-core.o"' +
+    ' && rm -f "$4" && llvm-ar rcsD "$4" "$2/midlanx-core.o"',
     'sh', meson.current_source_dir(), meson.current_build_dir(), '@INPUT@', '@OUTPUT@'],
   build_always_stale: true)
-midland_c_q1 = static_library('midland-c-control-q1', sources, rt_obj_q1, include_directories: inc,
-  link_whole: ld80_lib)
 
 # El orden importa: crt1 y crti antes de los objetos; libc, libm, builtins y crtn al final. Para
 # C++, libc++, libc++abi y libunwind (LLVM, estáticos) van antes de libc.a porque dependen de ella.
@@ -118,13 +124,40 @@ cxx_runtime = [sysroot / 'lib/libc++.a', sysroot / 'lib/libc++abi.a', sysroot / 
 # 'just llvm-libc' (LLVM libc con otros parches) las pruebas quedaban enlazadas con la libc.a vieja.
 sysroot_libs = crt_begin + crt_end + cxx_runtime
 
-libc = declare_dependency(include_directories: inc, link_with: midland_c,
+libc = declare_dependency(include_directories: inc, link_with: [midland_c, core_lib],
   link_args: ['-static', '-nostdlib'] + crt_begin + crt_end)
-libcxx = declare_dependency(include_directories: inc, link_with: midland_c,
+libcxx = declare_dependency(include_directories: inc, link_with: [midland_c, core_lib],
   link_args: ['-static', '-nostdlib'] + crt_begin + cxx_runtime + crt_end)
 
+# Una app con Rust de Midland y C (tests/rust_c.c): el .a que saca cargo, tal cual, con su propia midlanx-core.
+app_rust = []
+foreach v : [['app-rust', ''], ['app-rust-sin-c-abi', '--no-default-features']]
+  app_rust += custom_target(v[0],
+    output: 'lib' + v[0] + '.a',
+    command: [find_program('sh'), '-c',
+      '(cd "$1/core" && CARGO_TARGET_DIR="$2/$3-target" ' + cargo_build + ' --features prueba $4)' +
+      ' && cp "$2/$3-target/x86_64-unknown-linux-midland/release/libmidlanx_core_c.a" "$5"',
+      'sh', meson.current_source_dir(), meson.current_build_dir(), v[0], v[1], '@OUTPUT@'],
+    build_always_stale: true)
+endforeach
+rust_c_o = static_library('rust_c_main', 'tests/rust_c.c', include_directories: inc,
+  implicit_include_directories: false)
+rust_c = executable('rust_c', link_whole: rust_c_o, link_with: [app_rust[0], midland_c], link_language: 'c',
+  link_args: ['-static', '-nostdlib'] + crt_begin + crt_end, link_depends: sysroot_libs)
+test('rust_c', rust_c, suite: 'libc', timeout: 60)
+
+# Dos midlanx-core en un binario serían dos heaps: no tiene que enlazar. La app trae la suya sin la feature c-abi, y el
+# malloc de la libc trae la de libmidlanx-core.a. Falla si enlaza, o si no enlaza por otro motivo.
+test('dos_core', find_program('sh'), suite: 'libc', timeout: 60, args: ['-c',
+  'o="$1"; shift; if "$@" -o "$o" 2> "$o.txt"; then echo "FALLA: enlazó con dos midlanx-core"; exit 1; fi;' +
+  ' cat "$o.txt"; grep -q "duplicate symbol: midlanx_core_heap" "$o.txt"',
+  'sh', meson.current_build_dir() / 'dos_core', meson.get_compiler('c').cmd_array(),
+  '--target=x86_64-unknown-linux-llvm', '-fuse-ld=lld', '-static', '-nostdlib', crt_begin,
+  '-Wl,--whole-archive', rust_c_o, '-Wl,--no-whole-archive', app_rust[1], midland_c, core_lib, crt_end])
+
 # El control de libc/tests/hilos.c: el mismo fuente con LLVM libc pura (sin libmidland-c), que
-# tiene que fallar donde falla LLVM en un hilo que no creó (RFC 0001 §11).
+# tiene que fallar donde falla LLVM en un hilo que no creó (RFC 0001 §11). LLVM libc se compila sin malloc (el nuestro
+# es de midlanx-core): acá lo pone tests/malloc_de_control.c, sólo para estos dos controles.
 libc_pura = declare_dependency(include_directories: inc, link_args: ['-static', '-nostdlib'] + crt_begin + crt_end)
 
 # implicit_include_directories: false en todos los tests. El directorio de build tiene
@@ -169,20 +202,12 @@ llvm_layout = executable('llvm_layout', 'tests/llvm_layout.cpp', dependencies: l
              '-DLIBC_NAMESPACE=__llvm_libc_22_1_8_', '-DLIBC_FULL_BUILD'])
 test('llvm_layout', llvm_layout, suite: 'libc', timeout: 60)
 
-# El control de la parte 10 de tsd: con la isla sin el arreglo Q1, exit() se cuelga; el test pasa sólo si
-# la parte 10 ve el cuelgue (COLGADO, a los 5 s).
-libc_q1 = declare_dependency(include_directories: inc, link_with: midland_c_q1,
-  link_args: ['-static', '-nostdlib'] + crt_begin + crt_end)
-tsd_q1 = executable('tsd_control_q1', 'tests/tsd.c', dependencies: libc_q1, c_args: ['-DCONTROL_Q1'],
-  link_depends: sysroot_libs, implicit_include_directories: false)
-test('tsd_control_q1', tsd_q1, args: ['10'], suite: 'libc', timeout: 60)
-
 # stdio_exit con el exit() de LLVM, sin libmidland-c (libc/patches/llvm/0004): el vaciado de los streams
 # también desde el exit de LLVM, no sólo desde el de la isla.
-stdio_exit_llvm = executable('stdio_exit_llvm', 'tests/stdio_exit.c', dependencies: libc_pura,
+stdio_exit_llvm = executable('stdio_exit_llvm', ['tests/stdio_exit.c', 'tests/malloc_de_control.c'], dependencies: libc_pura,
   link_depends: sysroot_libs, implicit_include_directories: false)
 test('stdio_exit_llvm', stdio_exit_llvm, suite: 'libc', timeout: 60)
 
-hilos_control = executable('hilos_control_llvm', 'tests/hilos.c', dependencies: libc_pura,
+hilos_control = executable('hilos_control_llvm', ['tests/hilos.c', 'tests/malloc_de_control.c'], dependencies: libc_pura,
   c_args: ['-DCONTROL_LLVM'], link_depends: sysroot_libs, implicit_include_directories: false)
 test('hilos_control_llvm', hilos_control, suite: 'libc', timeout: 120)

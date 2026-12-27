@@ -1,37 +1,30 @@
-//! El runtime de la isla de la libc, en Rust y sin libc: datos por thread (`pthread_key_*`,
-//! `tss_*`), los destructores `thread_local` de C++, el fin de hilo, `exit()`, `gettid`,
-//! `pthread_self`/`pthread_equal`, `pthread_exit`, `pthread_rwlock_*` y `pthread_*schedparam`,
-//! en lugar de los de LLVM libc 22.1.8.
+//! El runtime de la isla de la libc, en Rust y sin libc: los hilos (`pthread_create`, `thrd_create`, join, detach, exit),
+//! `malloc` y compañía, los datos por thread (`pthread_key_*`, `tss_*`), los destructores `thread_local` de C++, el fin de
+//! hilo, `exit()`, `fork`, `gettid`, `pthread_rwlock_*` y `pthread_*schedparam`, en lugar de los de LLVM libc 22.1.8.
 //!
-//! **No es parte de Midland.** El código de Midland no usa la libc (RFC 0001 §10). Esto lo usan
-//! los que vienen escritos contra la libc: Mesa, libc++ y el runtime de Swift.
+//! **Se monta sobre midlanx-core** ([`nucleo`]): los hilos y el heap son los suyos, los mismos que usa el Rust de Midland.
+//! Acá quedan las reglas de C y POSIX. Lo usan los que vienen escritos contra la libc (Mesa, libc++ y el runtime de
+//! Swift); el Rust de Midland no usa la libc (RFC 0001 §10).
 //!
-//! **La isla no depende de quién creó el hilo** (RFC 0001 §11, paso 2): todo esto anda igual en un
-//! hilo de LLVM (`pthread_create`) que en uno que LLVM no creó (de Midland, o un `clone` crudo), con
-//! el TLS armado según el ABI de ELF x86_64. Lo que en LLVM pasa por su registro privado `self`
+//! **Todo anda igual en cualquier hilo con el TLS armado según el ABI de ELF x86_64**: el principal, que arranca el `crt1`
+//! de LLVM, y los de midlanx-core, creados desde C o desde Rust. Lo que en LLVM pasa por su registro privado `self`
 //! (`identifier.h:24-39`, `thread.cpp:156-166`) acá no:
 //! - `gettid` va directo al kernel;
-//! - `pthread_self` devuelve el handle de LLVM en un hilo de LLVM (join y detach de LLVM lo usan)
-//!   y uno propio en los demás ([`hilos`]); `pthread_equal` compara handles;
-//! - los destructores `thread_local` de C++ entran por `__cxa_thread_atexit` a una lista propia, y
-//!   los de los datos por thread a la nuestra: el fin de hilo los corre sin `self.attrib`;
-//! - el fin de hilo: en un hilo de LLVM, desde su lista de fin de hilo (nos registramos una vez);
-//!   en uno de Midland, desde el gancho `midland_guest_thread_exit` (paso 3), o desde
-//!   `pthread_exit`.
+//! - `pthread_self` devuelve el handle de quien creó el hilo ([`hilos`]); `pthread_equal` compara handles;
+//! - el fin de hilo corre los destructores sin `self.attrib`: en el principal, desde la lista de fin de hilo de LLVM (nos
+//!   registramos una vez); en los demás, desde el gancho `midland_guest_thread_exit`, que llama midlanx-core.
 //!
 //! Lo que LLVM libc hace mal, medido (`docs/medidas/rfc/midland-scudo-tsd.txt` y
 //! `midland-tsd-auditoria.txt`):
 //! - corre los destructores de los datos por thread una sola pasada (`thread.cpp:156-164`); POSIX
-//!   los repite hasta `PTHREAD_DESTRUCTOR_ITERATIONS` (4), y Scudo cuenta con eso
-//!   (`tsd_exclusive.h:183-197`): con una pasada, el primer malloc del principal después de que
-//!   murió un thread que usó malloc da SIGSEGV;
+//!   los repite hasta `PTHREAD_DESTRUCTOR_ITERATIONS` (4);
 //! - `exit()` corre esos destructores (`exit.cpp:35-39`), y POSIX dice que no: Swift Concurrency
 //!   muere con SIGILL al salir;
 //! - `exit()` no vacía los streams (C11 7.22.4.4; ahora los vacía todos, con la lista de
 //!   `libc/patches/llvm/0003`);
 //! - `pthread_key_delete` deja ver valores viejos si la clave se vuelve a crear.
 //!
-//! Cómo se engancha sin parchear LLVM libc: estos símbolos de C se definen acá y entran en
+//! Cómo se engancha: estos símbolos de C se definen acá y entran en
 //! `libmidland-c.a`, que se enlaza antes que `libc.a` y gana. El objeto se arma con `ld -r` y deja
 //! globales sólo los símbolos de `exports.txt`: así el Rust de la isla no choca con el Rust de una
 //! app en el mismo binario (core, `panic_handler`).
@@ -40,6 +33,8 @@
 
 mod abi;
 mod hilos;
+mod memoria;
+mod nucleo;
 mod otros;
 mod rwlock;
 mod salida;
@@ -101,16 +96,16 @@ struct Slot {
 }
 
 /// El estado por thread. Es `thread_local` de la isla (TLS de ELF): vale en cualquier hilo cuyo
-/// TLS esté armado según el ABI (los de LLVM y los de Midland). Su dirección es también el handle
-/// propio de `pthread_self` en los hilos que LLVM no creó ([`hilos`]).
+/// TLS esté armado según el ABI. Su dirección es también el handle de `pthread_self` en los hilos de Rust de Midland
+/// ([`hilos`]).
 #[repr(C, align(16))]
 pub(crate) struct PerThread {
-    /// "MIDLAND!" (contrato v2.1 §4): el handle de un hilo de Midland apunta acá, y así se lo
+    /// "MIDLAND!" (contrato v2.1 §4): el handle de un hilo de Rust de Midland apunta acá, y así se lo
     /// reconoce comparando exacto (el primer u64 del `ThreadAttributes` de LLVM es su `detach_state`
     /// de 32 bits y relleno: nunca vale esto).
     pub(crate) mark: u64,
     values: [Slot; KEYS],
-    /// Nuestro fin de hilo está en la lista de fin de hilo de LLVM (sólo en hilos de LLVM).
+    /// Nuestro fin de hilo está en la lista de fin de hilo de LLVM (sólo en el principal).
     llvm_registered: bool,
     /// Adentro del fin de hilo: lo que registren los destructores lo ve la vuelta siguiente.
     running: bool,
@@ -118,10 +113,10 @@ pub(crate) struct PerThread {
     runs: u32,
     /// El gancho ya corrió (contrato: idempotente).
     finished: bool,
-    /// El gestor de C++ de LLVM de este hilo ya se vació (ver [`run_cxx`]).
+    /// Los `thread_local` de C++ de este hilo ya corrieron por última vez: uno nuevo no va a correr.
     cxx_drained: bool,
     /// El tid de este hilo, para `pthread_*schedparam` sobre un handle propio (lo llena
-    /// `pthread_self` en los hilos que LLVM no creó). 0 = todavía no.
+    /// `pthread_self` en los hilos de Rust de Midland). 0 = todavía no.
     pub(crate) tid: i32,
     /// Caché del tid para el dueño de un rwlock (sólo lo usa [`rwlock`]). 0 = todavía no.
     pub(crate) rw_tid: i32,
@@ -174,17 +169,12 @@ unsafe extern "C" {
     fn __llvm_libc_stdio_exit();
 }
 
-/// En un hilo de LLVM, la primera vez que hay algo que destruir, nos anotamos en su lista de fin
-/// de hilo: `thread_exit` de LLVM la corre (`linux/thread.cpp:496`) y ahí corremos lo nuestro. En un
-/// hilo de Midland, el fin de hilo es el gancho.
+/// En el principal, la primera vez que hay algo que destruir, nos anotamos en la lista de fin de hilo de LLVM: su
+/// `thread_exit` la corre (`linux/thread.cpp:496`) y ahí corremos lo nuestro. En los demás, el fin de hilo es el gancho.
 fn ensure_registered() -> bool {
     let t = this_thread();
-    // Q1 (auditoría del paso 2+3): después de vaciar el gestor (exit, o el fin de hilo) su mutex
-    // queda tomado (`call()`, thread.cpp:125-134): registrarse ahí colgaría el proceso. Un valor puesto
-    // en un atexit o en un destructor estático después de exit() no tiene destructor que correr (POSIX).
-    // `control-q1` lo deshace, para el control de la parte 10 de tsd (tiene que colgarse).
-    let q1 = !cfg!(feature = "control-q1") && (t.cxx_drained || t.in_exit);
-    if t.llvm_registered || t.running || q1 || hilos::is_midland_thread() {
+    // Un valor puesto en un atexit o en un destructor estático después de exit() no tiene destructor que correr (POSIX).
+    if t.llvm_registered || t.running || t.cxx_drained || t.in_exit || hilos::is_midland_thread() {
         return true;
     }
     // SAFETY: registro en la lista de fin de thread de LLVM libc.
@@ -201,26 +191,17 @@ unsafe extern "C" fn llvm_thread_end(_: *mut c_void) {
     finish_thread(tsd);
 }
 
-/// Vacía el gestor de C++ de LLVM de este hilo (los `thread_local`, en orden inverso al registro),
-/// **una sola vez por hilo**: `call()` vuelve con su mutex tomado (`thread.cpp:125-134`; LLVM la
-/// llama una vez, al terminar el hilo) y el mutex no es recursivo, así que una segunda llamada, o un
-/// `__cxa_thread_atexit_impl` después, se trabarían. Lo que se registre después lo atrapa
-/// [`__cxa_thread_atexit`].
+/// Vacía el gestor de C++ de LLVM de este hilo: los `thread_local`, en orden inverso al registro. Se puede llamar más de
+/// una vez: `libc/patches/llvm/0005` hace que `call()` suelte su lock al volver.
 fn run_cxx() {
-    let t = this_thread();
-    if t.cxx_drained {
-        return;
-    }
-    t.cxx_drained = true;
     // SAFETY: el gestor es la variable TLS de este hilo; call() lo vacía.
     unsafe { llvm_mgr_call(llvm_mgr()) };
 }
 
 /// `__cxa_thread_atexit` (ABI de C++ Itanium), el que llama el código que genera el compilador
 /// para un `thread_local` con destructor. Reemplaza al de libc++abi (`cxa_thread_atexit.cpp`), que
-/// sólo lo pasa a `__cxa_thread_atexit_impl` de LLVM, y hace lo mismo, salvo en un hilo cuyo gestor
-/// ya se vació (fin de hilo de Midland, o `exit`): ahí un registro nuevo trabaría el mutex del gestor
-/// para siempre, así que se avisa por stderr (con `write`) y se sigue sin registrarlo (contrato v2.1
+/// sólo lo pasa a `__cxa_thread_atexit_impl` de LLVM, y hace lo mismo, salvo cuando los de este hilo ya corrieron por
+/// última vez (terminó el fin de hilo, o en `exit`): ahí no va a correr nunca, y se avisa por stderr (contrato v2.1
 /// §3). `__cxa_thread_atexit_impl` no se toca (contrato v2 §3).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn __cxa_thread_atexit(f: Dtor, obj: *mut c_void, dso: *mut c_void) -> i32 {
@@ -260,9 +241,8 @@ fn run_tsd_pass() -> bool {
 /// vaciado entero), después una pasada de los datos por thread (si `tsd`), y otra vuelta mientras una
 /// pasada corra algo (sus destructores pueden registrar `thread_local` nuevos o poner valores).
 /// Los datos por thread tienen hasta `ITERATIONS` pasadas por recorrido (POSIX); las vueltas, hasta
-/// `MAX_RUNS` por hilo. En un hilo de LLVM, un valor puesto después de un recorrido (por un
-/// `thread_local` que corre más tarde en la lista de LLVM) abre un recorrido nuevo con sus 4 pasadas:
-/// Scudo las necesita todas para devolver su caché (`tsd_exclusive.h:183-197`; caso e_scudo_late).
+/// `MAX_RUNS` por hilo. En el principal, un valor puesto después de un recorrido (por un `thread_local`
+/// que corre más tarde en la lista de LLVM) abre un recorrido nuevo con sus 4 pasadas.
 pub(crate) fn finish_thread(tsd: bool) {
     let t = this_thread();
     if t.running {
@@ -272,7 +252,7 @@ pub(crate) fn finish_thread(tsd: bool) {
     let mut tsd_passes = 0;
     while this_thread().runs < MAX_RUNS {
         this_thread().runs += 1;
-        // En un hilo de LLVM, los thread_local los vacía LLVM (estamos adentro de su call()).
+        // En el principal, los thread_local los vacía LLVM (estamos adentro de su call()).
         if hilos::is_midland_thread() {
             run_cxx();
         }
@@ -290,10 +270,9 @@ pub(crate) fn finish_thread(tsd: bool) {
     this_thread().running = false;
 }
 
-/// El gancho de fin de hilo de los hilos de Midland (RFC 0001 §11, paso 3; contrato v1):
-/// `midland-kernel` lo llama sobre el hilo que termina, antes de liberar su TLS y su pila. Corre los
-/// destructores de C++ y los de los datos por thread (los de Scudo entre ellos). Idempotente por
-/// hilo: la segunda vez no corre nada.
+/// El gancho de fin de hilo (RFC 0001 §11, paso 3; contrato v1): midlanx-core lo llama sobre el hilo que termina, lo haya
+/// creado C o Rust, antes de liberar su TLS y su pila. Corre los destructores de C++ y los de los datos por thread.
+/// Idempotente por hilo: la segunda vez no corre nada.
 #[unsafe(no_mangle)]
 pub extern "C" fn midland_guest_thread_exit() {
     if this_thread().finished {
@@ -301,6 +280,7 @@ pub extern "C" fn midland_guest_thread_exit() {
     }
     finish_thread(true);
     this_thread().finished = true;
+    this_thread().cxx_drained = true;
 }
 
 #[unsafe(no_mangle)]
@@ -382,6 +362,7 @@ pub extern "C" fn tss_set(key: u32, value: *mut c_void) -> i32 {
 pub extern "C" fn exit(status: i32) -> ! {
     this_thread().in_exit = true;
     run_cxx();
+    this_thread().cxx_drained = true;
     unsafe {
         __cxa_finalize(core::ptr::null_mut());
         __llvm_libc_stdio_exit();

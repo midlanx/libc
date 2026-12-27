@@ -1,31 +1,25 @@
-//! Quién es el hilo: `gettid`, `pthread_self`, `pthread_equal` y `pthread_exit`, sin depender de
-//! que el hilo lo haya creado LLVM (RFC 0001 §11, paso 2).
+//! Los hilos de C: `pthread_create`/`thrd_create`, join, detach y exit, quién es el hilo, y `fork`.
 //!
-//! **Cómo se distingue un hilo de Midland de uno de LLVM** (contrato v2 §2): midland-kernel escribe
-//! en su Tcb `%fs:0x10 = 0x4d49444c414e4421` ("MIDLAND!"). En un hilo de LLVM esa palabra es 0 (su
-//! TCB es el self-pointer en `%fs:0` y el canario en `%fs:0x28`; `tls.cpp:29-82`). Para ESTO no se lee
-//! nada privado de LLVM.
+//! **Los crea midlanx-core** ([`crate::nucleo`]), no LLVM: la pila, el TLS y el fin de hilo son los mismos que los de un
+//! hilo de Rust de Midland. De LLVM queda un solo hilo, el principal, que arma su `crt1`.
 //!
-//! **Lo privado de LLVM que sí usa la isla** (contrato v2.3, Q3), todo vigilado por tests que fallan
-//! ruidoso si cambia con otra versión de LLVM:
-//! - 9 símbolos C++ con la versión en el nombre (si cambian, el enlace falla por símbolo indefinido):
-//!   `thread_exit`, `Thread::join`, `Thread::detach`, `invoke_{prepare,parent,child}_callbacks`,
-//!   `internal::get_thread_atexit_callback_mgr`, `ThreadAtExitCallbackMgr::call` y la variable TLS `self`;
-//! - un offset, `ThreadAttributes::tid` = 0x34 (el tid de OTRO hilo de LLVM; `llvm_layout`);
-//! - el layout `Thread = {attrib}` de `self` (`llvm_layout`);
-//! - el comportamiento de `call()`: vuelve con su mutex tomado (`hilos` caso 16 lo vigila).
+//! **Los tres hilos que puede haber**, y su handle (`pthread_t` es un struct con un puntero):
+//! - el principal: el handle de LLVM, la primera palabra de su variable TLS `self`;
+//! - uno creado acá: el `RawThread` de midlanx-core, que empieza con la marca "MIDTHRD!";
+//! - uno de Rust de Midland (`midlanx_core::thread::spawn`): `{__attrib = &PerThread}`, un bloque en su TLS que empieza
+//!   con la marca "MIDLAND!" (contrato v2.1 §4). Es de Rust: desde C no se le puede hacer join ni detach (`EINVAL`), ni
+//!   terminar con `pthread_exit`. No vale después de su join.
 //!
-//! **Los handles.** En un hilo de LLVM, `pthread_self` y `thrd_current` devuelven el de LLVM sin
-//! cambios: la primera palabra de su `self` (lo mismo que sus `pthread_self`/`thrd_current`, que no
-//! pueden quedar enlazados: definen el mismo nombre de C). En un hilo de Midland, el de la isla
-//! (contrato v2.1 §4): `{__attrib = &PerThread}`, un bloque en el TLS de ese hilo que empieza con la
-//! marca "MIDLAND!". Es único y fijo mientras el hilo viva, y **no vale después del join**: el TLS se
-//! libera con la pila. `pthread_equal`/`thrd_equal` comparan los punteros. Lo que recibe un
-//! `pthread_t` actúa sobre la isla, devuelve `EINVAL`/`ESRCH`, o va a LLVM sólo con handles de LLVM:
-//! nunca se le pasa a LLVM un handle de Midland.
+//! Los dos últimos tienen "MIDLAND!" en `%fs:0x10` (contrato v2 §2); en el principal esa palabra es 0.
+//!
+//! **Lo privado de LLVM que usa la isla:** 6 símbolos C++ con la versión en el nombre (si cambian, el enlace falla):
+//! `thread_exit` (sólo para el principal), `invoke_{prepare,parent,child}_callbacks`,
+//! `internal::get_thread_atexit_callback_mgr` y `ThreadAtExitCallbackMgr::call`; y la variable TLS `self`, cuyo layout
+//! `{attrib}` vigila el test `llvm_layout`. Ningún offset de `ThreadAttributes`.
 
-use crate::abi::TASK_COMM_LEN;
-use crate::sys;
+use crate::abi::{PthreadAttr, TASK_COMM_LEN};
+use crate::nucleo::{self, RawAttr, RawThread};
+use crate::{memoria, sys};
 use core::ffi::{c_char, c_void};
 use midland_uapi::{consts, raw};
 
@@ -43,13 +37,6 @@ unsafe extern "C" {
     #[link_name = "_ZN19__llvm_libc_22_1_8_11thread_exitENS_17ThreadReturnValueENS_11ThreadStyleE"]
     fn llvm_thread_exit(retval: *mut c_void, style: u8) -> !;
 
-    /// `int Thread::join(ThreadReturnValue &)` y `int Thread::detach()` (`linux/thread.cpp:342-370`):
-    /// `this` es un `Thread` = `{attrib}` (el mismo struct que `pthread_t`, `pthread_exit.cpp`).
-    #[link_name = "_ZN19__llvm_libc_22_1_8_6Thread4joinERNS_17ThreadReturnValueE"]
-    fn llvm_thread_join(this: *mut PthreadT, retval: *mut *mut c_void) -> i32;
-    #[link_name = "_ZN19__llvm_libc_22_1_8_6Thread6detachEv"]
-    fn llvm_thread_detach(this: *mut PthreadT) -> i32;
-
     /// La lista de `pthread_atfork` de LLVM (`fork_callbacks.cpp:83-91`): `fork` la corre por acá.
     #[link_name = "_ZN19__llvm_libc_22_1_8_24invoke_prepare_callbacksEv"]
     fn llvm_invoke_prepare();
@@ -59,16 +46,22 @@ unsafe extern "C" {
     fn llvm_invoke_child();
 
     fn __llvm_libc_errno() -> *mut i32;
+    fn pthread_attr_init(attr: *mut PthreadAttr) -> i32;
 }
 
-/// "MIDLAND!" (contrato v2 §2), en `%fs:0x10` de un hilo de Midland y al principio del bloque de la isla.
+/// "MIDLAND!" (contrato v2 §2), en `%fs:0x10` de un hilo de midlanx-core y al principio del bloque de la isla.
 pub const MIDLAND_MARK: u64 = 0x4d49_444c_414e_4421;
 const EINVAL: i32 = consts::EINVAL as i32;
 
 const THREAD_STYLE_POSIX: u8 = 1;
-const THREAD_STYLE_STDC: u8 = 2;
 const THRD_SUCCESS: i32 = 4;
 const THRD_ERROR: i32 = 6;
+const THRD_NOMEM: i32 = 7;
+const EAGAIN: i32 = consts::EAGAIN as i32;
+// Los de pthread.h de LLVM libc; `hilos` y `kernel_stack` los usan por el header.
+const PTHREAD_CREATE_JOINABLE: i32 = 0;
+const PTHREAD_CREATE_DETACHED: i32 = 1;
+const PTHREAD_STACK_MIN: usize = 1 << 14;
 const ERANGE: i32 = consts::ERANGE as i32;
 
 /// `pthread_t` de LLVM libc (`__thread_type`): un struct con un puntero.
@@ -78,7 +71,7 @@ pub struct PthreadT {
     pub attrib: *mut c_void,
 }
 
-/// ¿Este hilo lo creó midland-kernel? (la marca en `%fs:0x10`).
+/// ¿Este hilo lo creó midlanx-core, desde Rust o desde C? (la marca en `%fs:0x10`). Si no, es el principal.
 #[inline]
 pub fn is_midland_thread() -> bool {
     let w: u64;
@@ -97,16 +90,28 @@ fn own_handle() -> *mut c_void {
     t as *mut crate::PerThread as *mut c_void
 }
 
-/// ¿Es un handle de la isla (de un hilo de Midland vivo)? Si lo es, devuelve su `PerThread`. Se
-/// reconoce por la marca exacta al principio del bloque.
-pub fn own(h: PthreadT) -> Option<*mut crate::PerThread> {
+/// De quién es un `pthread_t`.
+pub enum Handle {
+    Nulo,
+    Principal,
+    /// Un hilo de C, creado por [`pthread_create`] o [`thrd_create`].
+    C(*mut RawThread),
+    /// Un hilo de Rust de Midland.
+    Rust(*mut crate::PerThread),
+}
+
+/// Se reconoce por la marca exacta al principio de lo que apunta.
+pub fn de_quien(h: PthreadT) -> Handle {
     if h.attrib.is_null() {
-        return None;
+        return Handle::Nulo;
     }
-    // SAFETY: un pthread_t válido apunta a un ThreadAttributes de LLVM o a un PerThread de la isla;
-    // los dos tienen al menos 8 bytes legibles al principio.
-    let m = unsafe { (h.attrib as *const u64).read_volatile() };
-    if m == MIDLAND_MARK { Some(h.attrib as *mut crate::PerThread) } else { None }
+    // SAFETY: un pthread_t válido apunta a un RawThread, a un PerThread o al ThreadAttributes del principal; los tres
+    // tienen al menos 8 bytes legibles al principio.
+    match unsafe { (h.attrib as *const u64).read_volatile() } {
+        nucleo::RAW_MAGIC => Handle::C(h.attrib as *mut RawThread),
+        MIDLAND_MARK => Handle::Rust(h.attrib as *mut crate::PerThread),
+        _ => Handle::Principal,
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -114,15 +119,20 @@ pub extern "C" fn gettid() -> i32 {
     sys::gettid()
 }
 
-/// El handle de LLVM de este hilo de LLVM (su `self.attrib`).
+/// El handle del principal (el `self.attrib` de LLVM). Sólo vale en el principal.
 fn llvm_handle_actual() -> PthreadT {
-    // SAFETY: variable TLS de LLVM; en un hilo de LLVM la llenó su arranque o su pthread_create.
+    // SAFETY: variable TLS de LLVM; en el principal la llenó su arranque.
     PthreadT { attrib: unsafe { core::ptr::addr_of!(LLVM_SELF).read() } }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn pthread_self() -> PthreadT {
-    if is_midland_thread() { PthreadT { attrib: own_handle() } } else { llvm_handle_actual() }
+    if !is_midland_thread() {
+        return llvm_handle_actual();
+    }
+    // SAFETY: sólo mira el Tcb del hilo actual.
+    let c = unsafe { nucleo::midlanx_thread_self() };
+    PthreadT { attrib: if c.is_null() { own_handle() } else { c as *mut c_void } }
 }
 
 /// `thrd_current` (Q2): el mismo handle que `pthread_self`. Mesa lo usa (HAVE_THRD_CREATE;
@@ -138,77 +148,142 @@ pub extern "C" fn pthread_equal(a: PthreadT, b: PthreadT) -> i32 {
     (a.attrib == b.attrib) as i32
 }
 
-/// `pthread_exit`: en un hilo de LLVM, el de LLVM (su `thread_exit` corre su lista de fin de hilo,
-/// donde estamos anotados, y libera o deja para el join su pila); en los demás, el fin de hilo de
-/// la isla y `exit` del thread (quien creó el hilo libera su pila y su TLS cuando el kernel limpia el
-/// tid).
-#[unsafe(no_mangle)]
-pub extern "C" fn pthread_exit(retval: *mut c_void) -> ! {
-    if is_midland_thread() {
-        midland_no();
+// ---- crear, terminar, esperar y soltar ----
+
+/// Crea el hilo con los atributos de C. Devuelve el errno de midlanx-core (`ENOMEM` si no hay memoria).
+///
+/// # Safety
+/// `th` se puede escribir y `attr`, si no es nulo, es un `pthread_attr_t` iniciado.
+unsafe fn crear(
+    th: *mut PthreadT,
+    attr: *const PthreadAttr,
+    f: extern "C" fn(*mut c_void) -> *mut c_void,
+    arg: *mut c_void,
+) -> i32 {
+    let mut a = PthreadAttr { detachstate: 0, stack: core::ptr::null_mut(), stacksize: 0, guardsize: 0 };
+    // SAFETY: los valores por omisión son los de `pthread_attr_init` de LLVM, los mismos que ve el programa.
+    unsafe {
+        if attr.is_null() {
+            pthread_attr_init(&mut a);
+        } else {
+            a = *attr;
+        }
     }
-    // SAFETY: un hilo de LLVM: su self es válido.
-    unsafe { llvm_thread_exit(retval, THREAD_STYLE_POSIX) }
+    if a.stacksize < PTHREAD_STACK_MIN || !matches!(a.detachstate, PTHREAD_CREATE_JOINABLE | PTHREAD_CREATE_DETACHED) {
+        return EINVAL;
+    }
+    let raw = RawAttr {
+        stack: a.stack,
+        stack_size: a.stacksize,
+        guard_size: a.guardsize,
+        detached: (a.detachstate == PTHREAD_CREATE_DETACHED) as i32,
+    };
+    // SAFETY: `PthreadT` es un struct con un puntero: el handle se escribe ahí antes de que el hilo arranque.
+    unsafe { nucleo::midlanx_thread_create(th as *mut *mut RawThread, &raw, f, arg) }
 }
 
-/// Contrato v2 §4: en v0, un hilo de Midland no termina por `pthread_exit` ni `thrd_exit` (su join
-/// espera el resultado de la función, y sin unwinding no correrían los `Drop` de su pila).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pthread_create(
+    th: *mut PthreadT,
+    attr: *const PthreadAttr,
+    f: extern "C" fn(*mut c_void) -> *mut c_void,
+    arg: *mut c_void,
+) -> i32 {
+    match unsafe { crear(th, attr, f, arg) } {
+        0 => 0,
+        EINVAL => EINVAL,
+        _ => EAGAIN, // POSIX: faltan recursos
+    }
+}
+
+/// `pthread_exit`: en un hilo de C, el fin de hilo de midlanx-core (el gancho corre los destructores y el join recibe
+/// `retval`). En el principal, el de LLVM: corre su lista de fin de hilo, donde estamos anotados, y termina sólo ese
+/// hilo.
+#[unsafe(no_mangle)]
+pub extern "C" fn pthread_exit(retval: *mut c_void) -> ! {
+    // SAFETY: `midlanx_thread_exit` sólo en un hilo que creó `midlanx_thread_create`; el de LLVM, sólo en el principal.
+    unsafe {
+        if !nucleo::midlanx_thread_self().is_null() {
+            nucleo::midlanx_thread_exit(retval)
+        }
+        if is_midland_thread() {
+            midland_no();
+        }
+        llvm_thread_exit(retval, THREAD_STYLE_POSIX)
+    }
+}
+
+/// Contrato v2 §4: en v0, un hilo de Rust de Midland no termina por `pthread_exit` ni `thrd_exit` (su join espera el
+/// resultado de la función, y sin unwinding no correrían los `Drop` de su pila).
 fn midland_no() -> ! {
     sys::die("libc-rt: pthread_exit/thrd_exit en un hilo de Midland: no permitido en v0 (contrato del gancho v2 §4)\n")
 }
 
-/// ¿Se le puede pasar este handle a LLVM? Sólo si no es nulo ni de la isla.
-fn llvm_handle(h: PthreadT) -> bool {
-    !h.attrib.is_null() && own(h).is_none()
-}
-
-/// `pthread_join`: con un handle de Midland, `EINVAL` (a un hilo de Midland lo espera midland-kernel).
+/// `pthread_join`. `EINVAL` para un hilo de Rust (lo espera su `JoinHandle`) y para el principal, que LLVM arranca
+/// soltado.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pthread_join(t: PthreadT, retval: *mut *mut c_void) -> i32 {
-    if !llvm_handle(t) {
-        return EINVAL;
+    match de_quien(t) {
+        Handle::C(r) => unsafe { nucleo::midlanx_thread_join(r, retval) },
+        _ => EINVAL,
     }
-    let mut th = t;
-    let mut rv: *mut c_void = core::ptr::null_mut();
-    let r = unsafe { llvm_thread_join(&mut th, &mut rv) };
-    if r == 0 && !retval.is_null() {
-        unsafe { *retval = rv };
+}
+
+/// `pthread_detach`. Soltar el principal no hace nada: ya nadie lo espera.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pthread_detach(t: PthreadT) -> i32 {
+    match de_quien(t) {
+        Handle::C(r) => unsafe { nucleo::midlanx_thread_detach(r) },
+        Handle::Principal => 0,
+        _ => EINVAL,
     }
-    r
+}
+
+// ---- C11: los mismos hilos; la función devuelve int ----
+
+struct ArranqueC11 {
+    f: extern "C" fn(*mut c_void) -> i32,
+    arg: *mut c_void,
+}
+
+extern "C" fn entrada_c11(p: *mut c_void) -> *mut c_void {
+    // SAFETY: es el bloque que pidió `thrd_create`, y desde acá es de este hilo.
+    let a = unsafe { (p as *mut ArranqueC11).read() };
+    unsafe { memoria::free(p) };
+    (a.f)(a.arg) as u32 as usize as *mut c_void
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn pthread_detach(t: PthreadT) -> i32 {
-    if !llvm_handle(t) {
-        return EINVAL;
+pub unsafe extern "C" fn thrd_create(
+    th: *mut PthreadT,
+    f: extern "C" fn(*mut c_void) -> i32,
+    arg: *mut c_void,
+) -> i32 {
+    let p = memoria::malloc(size_of::<ArranqueC11>()) as *mut ArranqueC11;
+    if p.is_null() {
+        return THRD_NOMEM;
     }
-    let mut th = t;
-    unsafe { llvm_thread_detach(&mut th) };
-    0
+    unsafe { p.write(ArranqueC11 { f, arg }) };
+    match unsafe { crear(th, core::ptr::null(), entrada_c11, p as *mut c_void) } {
+        0 => THRD_SUCCESS,
+        e => {
+            unsafe { memoria::free(p as *mut c_void) };
+            if e == consts::ENOMEM as i32 { THRD_NOMEM } else { THRD_ERROR }
+        }
+    }
 }
-
-// ---- C11: los de LLVM leen su self (thrd_current.cpp, thread_exit) y Mesa los usa ----
-
 #[unsafe(no_mangle)]
 pub extern "C" fn thrd_equal(a: PthreadT, b: PthreadT) -> i32 {
     pthread_equal(a, b)
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn thrd_exit(res: i32) -> ! {
-    if is_midland_thread() {
-        midland_no();
-    }
-    // ThreadReturnValue con stdc_retval: el int en los 32 bits bajos.
-    unsafe { llvm_thread_exit(res as u32 as usize as *mut c_void, THREAD_STYLE_STDC) }
+    pthread_exit(res as u32 as usize as *mut c_void)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn thrd_join(t: PthreadT, res: *mut i32) -> i32 {
-    if !llvm_handle(t) {
-        return THRD_ERROR;
-    }
-    let mut th = t;
     let mut rv: *mut c_void = core::ptr::null_mut();
-    if unsafe { llvm_thread_join(&mut th, &mut rv) } != 0 {
+    if unsafe { pthread_join(t, &mut rv) } != 0 {
         return THRD_ERROR;
     }
     if !res.is_null() {
@@ -217,13 +292,8 @@ pub unsafe extern "C" fn thrd_join(t: PthreadT, res: *mut i32) -> i32 {
     THRD_SUCCESS
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn thrd_detach(t: PthreadT) -> i32 {
-    if !llvm_handle(t) {
-        return THRD_ERROR;
-    }
-    let mut th = t;
-    unsafe { llvm_thread_detach(&mut th) };
-    THRD_SUCCESS
+pub unsafe extern "C" fn thrd_detach(t: PthreadT) -> i32 {
+    if unsafe { pthread_detach(t) } == 0 { THRD_SUCCESS } else { THRD_ERROR }
 }
 
 // ---- el nombre del hilo (Mesa: u_thread.c:101) ----
@@ -329,31 +399,30 @@ pub unsafe extern "C" fn pthread_getname_np(t: PthreadT, buf: *mut c_char, size:
 
 // ---- fork ----
 
-/// `fork`: el de LLVM escribe el caché de tid de su `self` (`fork.cpp:33,47,58`), y en un hilo que
-/// no creó LLVM desreferencia nulo. Acá: la lista de `pthread_atfork` de LLVM (por sus funciones,
-/// sin tocar su estructura), la syscall, y en el hijo los cachés de tid de la isla en cero. En un
-/// hilo de LLVM, además, se actualiza su `attrib->tid` en el hijo como hace LLVM, porque
-/// `pthread_kill`/`pthread_getcpuclockid` de libmidland-c lo leen (offset verificado por
-/// `llvm_layout`).
+/// `fork`: el de LLVM escribe el tid en su `self`, que en un hilo que no creó LLVM es nulo. Acá: la lista de
+/// `pthread_atfork` de LLVM (por sus funciones, sin tocar su estructura), los locks del malloc y el de las claves, para
+/// que el hijo no los herede tomados por un hilo que no existe, y la syscall. En el hijo, los cachés de tid en cero.
 #[unsafe(no_mangle)]
 pub extern "C" fn fork() -> i32 {
     unsafe { llvm_invoke_prepare() };
+    let claves = crate::KeysGuard::lock();
+    unsafe { nucleo::midlanx_fork_prepare() };
     let r = unsafe { raw::fork() };
     if r == 0 {
+        unsafe { nucleo::midlanx_fork_child() };
+        drop(claves);
         let t = crate::this_thread();
         t.tid = 0;
         t.rw_tid = 0;
-        let s = if is_midland_thread() { core::ptr::null_mut() } else { llvm_handle_actual().attrib };
-        if !s.is_null() {
-            unsafe { (s as *mut u8).add(crate::sched::LLVM_TID_OFFSET).cast::<i32>().write_volatile(sys::gettid()) };
-        }
         unsafe { llvm_invoke_child() };
         return 0;
     }
+    unsafe { nucleo::midlanx_fork_parent() };
+    drop(claves);
+    unsafe { llvm_invoke_parent() };
     if r < 0 {
         unsafe { *__llvm_libc_errno() = -r as i32 };
         return -1;
     }
-    unsafe { llvm_invoke_parent() };
     r as i32
 }

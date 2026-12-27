@@ -24,3 +24,13 @@ pub const CPUCLOCK_PERTHREAD_MASK: u32 = 4;
 pub const fn thread_cpuclock_sched(tid: i32) -> i32 {
     (((!(tid as u32)) << 3) | CPUCLOCK_SCHED | CPUCLOCK_PERTHREAD_MASK) as i32
 }
+
+/// `pthread_attr_t` de LLVM libc (`llvm-libc-types/pthread_attr_t.h`; lo compara `llvm_layout`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PthreadAttr {
+    pub detachstate: i32,
+    pub stack: *mut core::ffi::c_void,
+    pub stacksize: usize,
+    pub guardsize: usize,
+}
