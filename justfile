@@ -12,9 +12,9 @@
 # - LLVM sale del tarball de su release (llvm-project-<versión>.src.tar.xz), con el sha256 fijado acá y la firma GPG
 #   del release verificada, igual que el toolchain de Swift. Los parches de libc/patches/llvm van sobre la copia
 #   extraída (build/llvm-src), nunca sobre algo compartido.
-# - Los headers de la UAPI del kernel salen del kernel que fija midlanx/core-generator (el mismo commit que usa el
-#   generador del IR). Hoy, de un árbol del kernel local (`MIDLANX_LINUX`, por defecto el submódulo ir/linux de un
-#   clon de core-generator al lado de este); cuando el release de core-generator publique los headers, de ahí.
+# - Los headers de la UAPI del kernel salen del release de midlanx/core-generator (UAPI.headers.tar.zst, con el sha256
+#   fijado acá): son la salida de `make headers_install` del mismo kernel del que sale midland-uapi, y su CI los compara
+#   con los tipos de Rust. Compilar la libc no pide un árbol del kernel.
 # - libc/rt (la isla en Rust) depende sólo de midland-uapi (la UAPI del kernel fijado) y de core, con build-std.
 #
 # Regla: acá no hay scripts .sh sueltos. Todo comando del proyecto vive en un justfile.
@@ -38,9 +38,14 @@ llvm_cc := "23"
 cc  := "clang-" + llvm_cc
 cxx := "clang++-" + llvm_cc
 
+# El release de midlanx/core-generator: los headers de la UAPI en C y el crate midland-uapi (libc/rt/Cargo.toml) son de la
+# misma versión, o sea del mismo kernel. Se cambian juntos: check-uapi falla si no.
+uapi_version := "0.1.0-rc.2"
+uapi_headers_sha256 := "16c55ffd54dedf2be11aaefb9df1183a829fed29d72d413a00992f118944eb8e"
+
 # Un clon de midlanx/core-generator al lado de este: la fuente del toolchain y el target de Rust, y del kernel fijado.
 generador := root / ".." / "core-generator"
-# El árbol del kernel del que salen los headers de la UAPI (`make headers_install`).
+# El fuente del kernel fijado: sólo para tests/uapi_fuente.c, que compara lo que la libc copia y no tiene header UAPI.
 kernel := env_var_or_default("MIDLANX_LINUX", generador / "ir" / "linux")
 
 # El contrato de la isla (check-isla): en su propio archivo, porque también viaja en el SDK.
@@ -86,16 +91,26 @@ llvm-fetch:
     echo "==> $tar: sha256 y firma buenos ({{llvm_key}})"
 
 # Los headers de la UAPI del kernel fijado (linux/futex.h, asm/unistd.h…) en build/sysroot/include: los piden LLVM
-# libc, la parte C23, libc++, Mesa y Swift. Kbuild fuera del árbol (O=build/kernel-headers): el árbol queda intacto.
-[doc("Instala los headers de la UAPI del kernel fijado (de core-generator) en build/sysroot")]
+# libc, la parte C23, libc++, Mesa y Swift. Si el sha256 no coincide, falla y borra lo bajado.
+[doc("Instala en build/sysroot los headers de la UAPI del release de core-generator, con el sha256 verificado")]
 kernel-headers:
     #!/usr/bin/env bash
     set -euo pipefail
     cd "{{root}}"
-    k="{{kernel}}"
-    [[ -f "$k/Makefile" ]] || { echo "FALLA: no hay un árbol del kernel en $k: cloná midlanx/core-generator al lado de este repo y corré 'git submodule update --init --checkout --depth 1 ir/linux' allá, o poné MIDLANX_LINUX=<árbol del kernel>" >&2; exit 1; }
-    echo "==> headers de la UAPI de $(make -s -C "$k" kernelversion) ($(git -C "$k" rev-parse --short HEAD 2>/dev/null || echo 'sin git'))"
-    make -s -C "$k" O="{{root}}/build/kernel-headers" ARCH=x86_64 headers_install INSTALL_HDR_PATH="{{root}}/build/sysroot"
+    dl=build/dl; tar="UAPI-{{uapi_version}}.headers.tar.zst"
+    mkdir -p "$dl" build/sysroot
+    if [[ ! -f "$dl/$tar" ]]; then
+      curl -fL --retry 3 -o "$dl/$tar.part" \
+        "https://github.com/midlanx/core-generator/releases/download/v{{uapi_version}}/UAPI.headers.tar.zst"
+      mv "$dl/$tar.part" "$dl/$tar"
+    fi
+    sha=$(sha256sum "$dl/$tar" | cut -d' ' -f1)
+    if [[ "$sha" != "{{uapi_headers_sha256}}" ]]; then
+      rm -f -- "${dl:?}/${tar:?}"
+      echo "FALLA: el sha256 de $tar era $sha, no {{uapi_headers_sha256}} (borrado)" >&2; exit 1
+    fi
+    tar --zstd -xf "$dl/$tar" -C build/sysroot
+    echo "==> headers de la UAPI de core-generator {{uapi_version}}: $(tar --zstd -tf "$dl/$tar" | grep -c '\.h$')"
 
 # ─────────────────────────────────────────────────────────────
 # La libc: LLVM libc (full build, Scudo) + la parte C23 + la isla en Rust, y libc++ sobre ella.
@@ -405,7 +420,8 @@ vk-render-core ui_build:
 #   overlays/     los headers de libc/include, que van antes que sysroot/include
 #   share/meson/  el cross file, con rutas relativas a sí mismo (@DIRNAME@): el SDK se extrae donde sea
 #   share/just/   isla.just, el contrato de la isla (check-isla)
-#   licenses/     las de LLVM, la del kernel (los headers de la UAPI, con la Linux-syscall-note) y la de Midland
+#   licenses/     las de LLVM, la del kernel (los headers de la UAPI, con la Linux-syscall-note; la copia de LICENSES/)
+#                 y la de Midland
 # Reproducible: el orden, los dueños y las fechas del tarball salen del commit (SOURCE_DATE_EPOCH).
 [doc("Arma el SDK (sysroot, overlays, cross file de Meson, check-isla) y su tarball con SHA256SUMS")]
 sdk:
@@ -416,8 +432,6 @@ sdk:
     for f in "$s/lib/libc.a" "$s/lib/libc++.a" "$s/include/linux/futex.h" "$mc" "$src/libc/LICENSE.TXT"; do
       [[ -f "$f" ]] || { echo "FALLA: falta $f: corré 'just setup'" >&2; exit 1; }
     done
-    k="{{kernel}}"
-    [[ -f "$k/COPYING" ]] || { echo "FALLA: falta la licencia del kernel en $k (ver 'just kernel-headers')" >&2; exit 1; }
     v=$(tr -d '[:space:]' < VERSION)
     nombre="midlanx-sdk-$v-x86_64-linux"
     out=build/sdk; d="$out/$nombre"
@@ -440,9 +454,9 @@ sdk:
     cp -a isla.just "$d/share/just/"
     cp -a LICENSE "$d/licenses/midlanx-MPL-2.0.txt"
     for c in libc compiler-rt libcxx libcxxabi libunwind; do cp -a "$src/$c/LICENSE.TXT" "$d/licenses/llvm-$c.txt"; done
-    cp -a "$k/COPYING" "$d/licenses/linux-COPYING.txt"
-    cp -a "$k/LICENSES/exceptions/Linux-syscall-note" "$d/licenses/linux-syscall-note.txt"
-    kver="$(make -s -C "$k" kernelversion) ($(git -C "$k" rev-parse --short=12 HEAD 2>/dev/null || echo 'sin git'))"
+    cp -a LICENSES/linux-*.txt "$d/licenses/"
+    kver=$(awk '/LINUX_VERSION_(MAJOR|PATCHLEVEL|SUBLEVEL) /{v = v (v == "" ? "" : ".") $3} END {print v}' "$s/include/linux/version.h")
+    [[ "$kver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "FALLA: no se pudo leer la versión del kernel de los headers ('$kver')" >&2; exit 1; }
     commit=$(git rev-parse --short=12 HEAD)
     t=x86_64-unknown-linux-llvm
     L="sdk / 'sysroot' / 'lib'"
@@ -498,7 +512,7 @@ sdk:
       Fedora y apt.llvm.org. Nada más del host.
     - Sólo ejecutables estáticos: LLVM libc no soporta linking dinámico.
     - Sólo Meson. CMake no tiene soporte en Midland.
-    - Los headers de la UAPI son los de Linux $kver, el kernel que fija midlanx/core-generator.
+    - Los headers de la UAPI son los de Linux $kver, del release {{uapi_version}} de midlanx/core-generator.
     - Licencias en \`licenses/\`: LLVM (Apache-2.0 con la excepción de LLVM), los headers del kernel (GPL-2.0 con la
       Linux-syscall-note) y Midland (MPL-2.0).
     EOF
@@ -546,8 +560,26 @@ suite:
 # ─────────────────────────────────────────────────────────────
 
 # Corre todas las verificaciones de reglas duras, y que el toolchain y el target sean los de core-generator.
-check: check-no-libc check-no-gnu-target check-igual-al-generador
+check: check-no-libc check-no-gnu-target check-igual-al-generador check-uapi
     @echo "==> reglas duras OK"
+
+# Los headers en C y el crate midland-uapi salen del mismo kernel sólo si son del mismo release: con versiones distintas,
+# C y Rust verían una UAPI distinta sin que nada lo diga.
+[doc("Que el crate midland-uapi de cada Cargo.lock sea del mismo release que los headers de la UAPI")]
+check-uapi:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "{{root}}"
+    fail=0; n=0
+    for l in $(git ls-files -- '*Cargo.lock'); do
+      v=$(awk '/^name = "midland-uapi"$/{getline; gsub(/"/, "", $3); print $3}' "$l")
+      [[ -n "$v" ]] || continue
+      n=$((n + 1))
+      if [[ "$v" == "{{uapi_version}}" ]]; then echo "    $l: midland-uapi $v, igual que los headers"
+      else echo "FALLA: $l tiene midland-uapi '$v' y los headers son de {{uapi_version}}" >&2; fail=1; fi
+    done
+    (( n > 0 )) || { echo "FALLA: ningún Cargo.lock tiene midland-uapi: no se comparó nada" >&2; exit 1; }
+    exit $fail
 
 # rust-toolchain.toml y el target propio (targets/x86_64-unknown-linux-midland.json) son copias en cada repo: un
 # enlace a otro repo se rompe en silencio (el PoC de estructura vio a rustup caer a stable sin avisar). La fuente es

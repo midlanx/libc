@@ -6,15 +6,17 @@ Midland en Rust no la usa: habla con el kernel por [`midland-uapi`](https://crat
 [`midlanx-core`](https://github.com/midlanx/core).
 
 Sin submódulos: LLVM sale del tarball de su release, con el sha256 fijado y la firma GPG verificada, y los headers del
-kernel salen del kernel que fija [midlanx/core-generator](https://github.com/midlanx/core-generator).
+kernel, del release de [midlanx/core-generator](https://github.com/midlanx/core-generator) con su sha256 fijado: los
+mismos de `make headers_install`, del mismo kernel que `midland-uapi`. Compilar la libc no pide un árbol del kernel.
 
 ```bash
 just setup   # LLVM (tarball firmado), los headers del kernel, LLVM libc, libc++ y nuestra libc
 just suite   # la libc, sus datos por hilo y las reglas duras
 ```
 
-Los headers del kernel se toman, por ahora, de un clon de core-generator al lado de este repo
-(`../core-generator/ir/linux`) o de `MIDLANX_LINUX=<árbol del kernel>`.
+Una prueba, `uapi_fuente`, compara con el fuente del kernel lo que la libc copia y no está en los headers. Lo busca en
+un clon de core-generator al lado de este repo (`../core-generator/ir/linux`) o en `MIDLANX_LINUX=<árbol del kernel>`;
+sin él sale SKIP.
 
 ## El SDK
 
