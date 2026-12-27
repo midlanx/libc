@@ -32,18 +32,27 @@ endif
 inc = include_directories('include', 'src')
 
 sources = files(
+  'src/backtrace.c',
   'src/dirent.c',
   'src/dl_iterate_phdr.c',
   'src/fs.c',
+  'src/fts.c',
   'src/locale.c',
   'src/pthread_cond.c',
   'src/pthread_mutex.c',
   'src/memstream.c',
+  'src/net/dns.c',
+  'src/net/ifaddrs.c',
+  'src/net/inet.c',
+  'src/net/netdb.c',
+  'src/posix_spawn.c',
   'src/pwd.c',
   'src/socket.c',
   'src/sockopt.c',
   'src/spawn.c',
   'src/syslog.c',
+  'src/tz.c',
+  'src/xattr.c',
 )
 c_tests = [
   ['hello', 'hello.c'],
@@ -51,6 +60,13 @@ c_tests = [
   ['mutex', 'mutex.c'],
   ['dl_iterate_phdr', 'dl_iterate_phdr.c'],
   ['pwd', 'pwd.c'],
+  ['users', 'users.c'],
+  ['files_extra', 'files_extra.c'],
+  ['misc_extra', 'misc_extra.c'],
+  ['tz', 'tz.c'],
+  ['spawn', 'spawn.c'],
+  ['net', 'net.c'],
+  ['dns', 'dns.c'],
   ['stdio_extra', 'stdio_extra.c'],
   ['fs_socket', 'fs_socket.c'],
   ['dirent', 'dirent.c'],
@@ -58,6 +74,7 @@ c_tests = [
   ['sys_param', 'sys_param.c'],
   ['headers_gnu', 'headers_gnu.c'],
   ['ld80', 'ld80.c'],
+  ['math_msun', 'math_msun.c'],
   ['tsd', 'tsd.c'],
   ['memoria', 'memoria.c'],
   ['hilos', 'hilos.c'],
@@ -172,6 +189,11 @@ endforeach
 cxx = executable('cxx', 'tests/cxx.cpp', dependencies: libcxx, implicit_include_directories: false,
   link_depends: sysroot_libs)
 test('cxx', cxx, suite: 'libc', timeout: 60)
+
+# backtrace pide libunwind: en C hay que enlazarla. -funwind-tables, por si el objetivo no las pone solas.
+backtrace = executable('backtrace', 'tests/backtrace.c', dependencies: libcxx, c_args: ['-funwind-tables'],
+  link_language: 'c', link_depends: sysroot_libs, implicit_include_directories: false)
+test('backtrace', backtrace, suite: 'libc', timeout: 60)
 
 # Lo mismo que uapi_includes, en C++23 (libc++, Mesa y Swift lo incluyen desde C++).
 uapi_includes_cxx = executable('uapi_includes_cxx', 'tests/uapi_includes.cpp', dependencies: libcxx,

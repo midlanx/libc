@@ -25,4 +25,26 @@ long double log2l(long double) __NOEXCEPT;
 long double log10l(long double) __NOEXCEPT;
 long double log1pl(long double) __NOEXCEPT;
 long double fmal(long double, long double, long double) __NOEXCEPT;
+
+// Las double que LLVM libc 22.1.8 no tiene: Swift Foundation las reexporta. También de msun.
+double acosh(double) __NOEXCEPT;
+double asinh(double) __NOEXCEPT;
+double atanh(double) __NOEXCEPT;
+double cosh(double) __NOEXCEPT;
+double sinh(double) __NOEXCEPT;
+double tanh(double) __NOEXCEPT;
+double erf(double) __NOEXCEPT;
+double erfc(double) __NOEXCEPT;
+double sinpi(double) __NOEXCEPT;             // C23; las usa tgamma
+double cospi(double) __NOEXCEPT;
+double tgamma(double) __NOEXCEPT;
+double lgamma(double) __NOEXCEPT;            // deja el signo de gamma en signgam
+double lgamma_r(double, int *) __NOEXCEPT;   // el signo, en su argumento: la que sirve con hilos
+double j0(double) __NOEXCEPT;
+double j1(double) __NOEXCEPT;
+double jn(int, double) __NOEXCEPT;
+double y0(double) __NOEXCEPT;
+double y1(double) __NOEXCEPT;
+double yn(int, double) __NOEXCEPT;
+extern int signgam;
 __END_C_DECLS

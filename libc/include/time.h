@@ -31,6 +31,13 @@ int clock_getres(clockid_t, struct timespec *) __NOEXCEPT;
 // libc/tests/uapi_copias.c la compara con el header del kernel en un TU aparte.
 #define TIMER_ABSTIME 1
 
+// La zona horaria: src/tz.c. LLVM libc no tiene ninguna de estas, y su localtime da siempre UTC.
+extern char *tzname[2];
+extern long timezone; // segundos al oeste de UTC, sin horario de verano
+extern int daylight;  // 1 si la zona tiene horario de verano
+void tzset(void) __NOEXCEPT;
+time_t timegm(struct tm *) __NOEXCEPT;
+
 // Como pthread_*: devuelve el código de error, no toca errno.
 int clock_nanosleep(clockid_t, int, const struct timespec *, struct timespec *) __NOEXCEPT;
 

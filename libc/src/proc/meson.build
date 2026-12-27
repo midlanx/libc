@@ -5,6 +5,7 @@ sources += files(
   'getline.c',
   'id.c',
   'libgen.c',
+  'misc.c',
   'mkstemp.c',
   'priority.c',
   'progname.c',

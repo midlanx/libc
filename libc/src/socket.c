@@ -1,4 +1,4 @@
-// Lo que falta de sockets en LLVM libc 22.1.8: listen, accept, accept4 y connect.
+// Lo que falta de sockets en LLVM libc 22.1.8: listen, accept, accept4, connect, getsockname y getpeername.
 // Envoltorios directos de las syscalls; accept y accept4 son la misma (flags = 0).
 
 #include <sys/socket.h>
@@ -18,4 +18,12 @@ int accept(int fd, struct sockaddr *restrict addr, socklen_t *restrict len) {
 
 int connect(int fd, const struct sockaddr *addr, socklen_t len) {
   return (int)midland_syscall(SYS_connect, fd, (long)addr, len, 0, 0, 0);
+}
+
+int getsockname(int fd, struct sockaddr *restrict addr, socklen_t *restrict len) {
+  return (int)midland_syscall(SYS_getsockname, fd, (long)addr, (long)len, 0, 0, 0);
+}
+
+int getpeername(int fd, struct sockaddr *restrict addr, socklen_t *restrict len) {
+  return (int)midland_syscall(SYS_getpeername, fd, (long)addr, (long)len, 0, 0, 0);
 }

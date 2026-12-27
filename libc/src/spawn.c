@@ -1,4 +1,4 @@
-// popen, pclose y system sobre posix_spawn de LLVM libc.
+// popen, pclose y system sobre posix_spawn (posix_spawn.c).
 //
 // Los tres corren "/bin/sh -c <comando>", como pide POSIX: dependen del shell que tenga el
 // sistema. En MidlandUI los usa sólo código de debug de Mesa (desensambladores externos).

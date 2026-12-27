@@ -26,6 +26,8 @@ FILE *open_memstream(char **, size_t *) __NOEXCEPT;
 // LLVM libc 22.1.8 no trae rewind. Ver src/fs.c.
 void rewind(FILE *) __NOEXCEPT;
 
+int renameat(int, const char *, int, const char *) __NOEXCEPT; // src/fs.c
+
 // Corren /bin/sh -c vía posix_spawn: dependen del shell del sistema. Ver src/spawn.c.
 FILE *popen(const char *, const char *);
 int pclose(FILE *);

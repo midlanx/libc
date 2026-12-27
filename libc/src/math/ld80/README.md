@@ -1,6 +1,6 @@
-# ld80: las funciones `long double` de 80 bits, de msun de FreeBSD
+# ld80: las funciones de matemática que LLVM libc no tiene, de msun de FreeBSD
 
-LLVM libc 22.1.8 no tiene estas funciones `long double` (formato x87 de 80 bits):
+LLVM libc 22.1.8 no tiene estas funciones `long double` (formato x87 de 80 bits), que dan nombre al directorio:
 
 - `sinl`, `cosl`;
 - `expl`, `exp2l`, `expm1l`;
@@ -9,6 +9,13 @@ LLVM libc 22.1.8 no tiene estas funciones `long double` (formato x87 de 80 bits)
 
 Las pide `Float80` de Swift: `stdlib/public/core/BuiltinMath.swift` y los witnesses de `Float80`
 en el stdlib (#35).
+
+Tampoco tiene estas `double`, que Swift Foundation reexporta:
+
+- `acosh`, `asinh`, `atanh`, `cosh`, `sinh`, `tanh`;
+- `erf`, `erfc`, `tgamma`, `lgamma`, `lgamma_r` (y `signgam`);
+- `j0`, `j1`, `jn`, `y0`, `y1`, `yn` (Bessel);
+- `sinpi`, `cospi`: no las pide Foundation, pero `tgamma` las usa.
 
 **Decisión de William (B.3, 2026-11-16):** "le daria un comportamiento mas estable a ocmo es en
 swift macos. apruebo este punto". Las opciones medidas están en el PoC del #35
@@ -22,13 +29,19 @@ swift macos. apruebo este punto". Las opciones medidas están en el PoC del #35
   - `lib/msun/ld80/`: `s_expl.c`, `s_exp2l.c`, `s_logl.c`, `k_sinl.c`, `k_cosl.c`, `k_expl.h`,
     `e_rem_pio2l.h`;
   - `lib/msun/src/`: `s_sinl.c`, `s_cosl.c`, `s_fmal.c`, `k_rem_pio2.c`, `math_private.h`;
+  - `lib/msun/src/`, las `double`: `e_acosh.c`, `s_asinh.c`, `e_atanh.c`, `e_cosh.c`, `e_sinh.c`, `s_tanh.c`, `s_erf.c`,
+    `e_lgamma.c`, `e_lgamma_r.c`, `e_j0.c`, `e_j1.c`, `e_jn.c`, `s_sinpi.c`, `s_cospi.c`, y lo que usan: `k_exp.c`,
+    `k_sin.c`, `k_cos.c`, `k_sinpi.h`, `k_cospi.h`;
+  - `lib/msun/bsdsrc/`: `b_tgamma.c`, `b_exp.c`, `b_log.c`;
   - `lib/libc/include/fpmath.h` y `lib/libc/amd64/_fpmath.h`.
 - **Licencias:** cada archivo conserva su encabezado.
   - BSD de 2 cláusulas: `s_expl.c`, `k_expl.h`, `s_exp2l.c`, `s_logl.c`, `s_sinl.c`, `s_cosl.c`,
-    `s_fmal.c`, `fpmath.h`, `_fpmath.h`.
+    `s_fmal.c`, `s_sinpi.c`, `s_cospi.c`, `k_sinpi.h`, `k_cospi.h`, `k_exp.c`, `fpmath.h`, `_fpmath.h`.
+  - BSD de 3 cláusulas: los tres de `bsdsrc/`.
   - El aviso de Sun Microsystems de fdlibm ("Permission to use, copy, modify, and distribute
     this software is freely granted, provided that this notice is preserved"): `k_sinl.c`,
-    `k_cosl.c`, `e_rem_pio2l.h`, `k_rem_pio2.c`, `math_private.h`.
+    `k_cosl.c`, `e_rem_pio2l.h`, `k_rem_pio2.c`, `math_private.h`, y las demás `double`.
+  - `just sdk` junta los avisos en `licenses/freebsd-msun.txt`.
   - No hay GPL ni LGPL. No hubo revisión legal.
 - **`shim/` es nuestro:** lo mínimo para que msun compile sobre LLVM libc.
   - `math.h`: `__double_t` y `__float_t`.
@@ -63,6 +76,10 @@ swift macos. apruebo este punto". Las opciones medidas están en el PoC del #35
 
 ## Test
 
+- `tests/math_msun.c` compara las `double` con `tests/math_table.h`: 400 casos por función, generados una vez con MPFR
+  (`tests/gen/math_table.c`). Lo medido: 1 ULP como máximo en las hiperbólicas, `erf` y `erfc`; 2 en `tgamma` y `lgamma`;
+  4 en `j0`, `j1`, `y0`, `y1`; 8 en `jn`; 19 en `yn`, por su recurrencia. Cerca de un cero de la función vale el error
+  absoluto. `tgamma` pierde precisión con x < -170, donde el resultado casi no entra en un `double`.
 - `tests/ld80.c` compara las 10 funciones exportadas con `tests/ld80_table.h`, que tiene 2000
   casos por función, incluidos los difíciles del PoC.
 - `expm1l` y `log1pl` no las pide `Float80`, pero salen de los mismos archivos (`s_expl.c`,

@@ -1,5 +1,5 @@
-// Lo que falta de archivos en LLVM libc 22.1.8: rewind, mknod/mknodat, mkfifo/mkfifoat, utime y
-// fstatat.
+// Lo que falta de archivos en LLVM libc 22.1.8: rewind, mknod/mknodat, mkfifo/mkfifoat, utime, utimensat, futimens,
+// renameat y fstatat.
 
 #include <fcntl.h>
 #include <linux/stat.h>
@@ -57,6 +57,22 @@ int fstatat(int dirfd, const char *restrict path, struct stat *restrict st, int 
       .st_blocks = (blkcnt_t)sx.stx_blocks,
   };
   return 0;
+}
+
+int utimensat(int dirfd, const char *path, const struct timespec times[2], int flags) {
+  if (path == nullptr) { // la syscall lo toma como futimens; la función de POSIX no
+    errno = EINVAL;
+    return -1;
+  }
+  return (int)midland_syscall(SYS_utimensat, dirfd, (long)path, (long)times, flags, 0, 0);
+}
+
+int futimens(int fd, const struct timespec times[2]) {
+  return (int)midland_syscall(SYS_utimensat, fd, 0, (long)times, 0, 0, 0);
+}
+
+int renameat(int from_dir, const char *from, int to_dir, const char *to) {
+  return (int)midland_syscall(SYS_renameat2, from_dir, (long)from, to_dir, (long)to, 0, 0);
 }
 
 // utime sobre utimensat: NULL es "ahora" para las dos marcas, si no, segundos exactos.

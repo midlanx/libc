@@ -31,6 +31,17 @@ Pide clang, lld y llvm 23 (`clang-23`, `llvm-ar-23`…) y nada más del host. S�
 CMake no tiene soporte en Midland. Un programa que además tiene Rust de Midland ya trae su `midlanx-core`, y en un
 binario va una sola: suma `--cross-file …/share/meson/con-rust.ini`.
 
+## Qué cubre y qué no
+
+Las funciones de C que piden Mesa, libc++, el runtime de Swift y Swift Foundation 6.3.3. Compilar Foundation para Midland
+todavía no está hecho: lo medido es que no le falta ninguna función.
+
+- **Usuarios y grupos** salen de `/etc/passwd` y `/etc/group`. Sin NSS: ni LDAP ni sssd.
+- **Nombres de red:** `/etc/hosts` y DNS (`/etc/resolv.conf`). Sin mDNS (`.local`) ni `nsswitch.conf`.
+- **Zona horaria:** `TZ`, `/etc/localtime` y `/usr/share/zoneinfo`, sin segundos intercalares.
+- **`backtrace_symbols`** da direcciones, no nombres: un binario estático no tiene su tabla de símbolos en memoria.
+- **Locale:** sólo "C".
+
 ## Cómo arranca Midland sin un círculo
 
 El kernel nunca dependió de la libc; dependen de ella las herramientas que lo construyen (make, sh, clang, lld).

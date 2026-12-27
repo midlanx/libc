@@ -2,6 +2,9 @@
 # tiene, tomadas de msun de FreeBSD (decisión de William, B.3). Ver README.md: origen, commit,
 # licencias y el arreglo de fmal. Exporta también expm1l y log1pl (están en los mismos archivos).
 #
+# Suma las double que LLVM libc 22.1.8 no tiene (acosh, sinh, erf, tgamma, Bessel…), del mismo commit: las reexporta
+# Swift Foundation. b_tgamma.c incluye b_exp.c y b_log.c.
+#
 # Es una biblioteca aparte con sus propios flags: es código de FreeBSD sin tocar (gnu17, sin
 # -Werror de C23) y -ffp-contract=off (msun cuenta con que las operaciones no se fusionen).
 msun = 'freebsd/lib/msun'
@@ -20,6 +23,25 @@ ld80_lib = static_library('midland-ld80',
     msun / 'src/s_sinl.c',
     msun / 'src/s_cosl.c',
     msun / 'src/k_rem_pio2.c',
+    msun / 'src/e_acosh.c',
+    msun / 'src/s_asinh.c',
+    msun / 'src/e_atanh.c',
+    msun / 'src/e_cosh.c',
+    msun / 'src/e_sinh.c',
+    msun / 'src/s_tanh.c',
+    msun / 'src/s_erf.c',
+    msun / 'bsdsrc/b_tgamma.c',
+    msun / 'src/e_lgamma.c',
+    msun / 'src/e_lgamma_r.c',
+    msun / 'src/e_j0.c',
+    msun / 'src/e_j1.c',
+    msun / 'src/e_jn.c',
+    msun / 'src/k_exp.c',
+    msun / 'src/s_sinpi.c',
+    msun / 'src/s_cospi.c',
+    msun / 'src/k_sin.c',
+    msun / 'src/k_cos.c',
+    'signgam.c',
   ) + [ld80_fmal],
   # shim/ primero: su <math.h> y <sys/types.h> hacen include_next al de la libc.
   include_directories: [include_directories('shim', msun / 'src', msun / 'ld80',

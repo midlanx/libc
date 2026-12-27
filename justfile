@@ -458,6 +458,12 @@ sdk:
     cp -a LICENSE "$d/licenses/midlanx-MPL-2.0.txt"
     for c in libc compiler-rt libcxx libcxxabi libunwind; do cp -a "$src/$c/LICENSE.TXT" "$d/licenses/llvm-$c.txt"; done
     cp -a LICENSES/linux-*.txt "$d/licenses/"
+    # msun (FreeBSD) no trae una licencia para todo: el aviso de cada archivo, que sus términos piden conservar.
+    find libc/src/math/ld80/freebsd -type f | sort | while read -r f; do
+      aviso=$(awk '/^\/\*/{b=""; in_c=1} in_c{b=b $0 "\n"} /\*\//{if (in_c && b ~ /Copyright/) {printf "%s", b; exit} in_c=0}' "$f")
+      [[ -n "$aviso" ]] || { echo "FALLA: $f no tiene aviso de copyright" >&2; exit 1; }
+      printf '==== %s\n%s\n\n' "${f#libc/src/math/ld80/}" "$aviso"
+    done > "$d/licenses/freebsd-msun.txt"
     kver=$(awk '/LINUX_VERSION_(MAJOR|PATCHLEVEL|SUBLEVEL) /{v = v (v == "" ? "" : ".") $3} END {print v}' "$s/include/linux/version.h")
     [[ "$kver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "FALLA: no se pudo leer la versión del kernel de los headers ('$kver')" >&2; exit 1; }
     commit=$(git rev-parse --short=12 HEAD)

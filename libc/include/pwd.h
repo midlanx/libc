@@ -1,5 +1,4 @@
-// <pwd.h>: LLVM libc 22.1.8 no lo trae. Sólo lo que MidlandUI necesita: getpwuid_r, para que
-// Mesa encuentre el home cuando $HOME no está definido (util/disk_cache_os.c).
+// <pwd.h>: LLVM libc 22.1.8 no lo trae. Lo piden Mesa (el home cuando $HOME no está) y Swift Foundation.
 //
 // Lee /etc/passwd y nada más: sin NSS, sin LDAP, sin sssd. Un usuario que sólo existe en un
 // directorio de red no se encuentra; el que llama tiene que tolerar "no encontrado".
@@ -23,5 +22,11 @@ __BEGIN_C_DECLS
 
 int getpwuid_r(uid_t, struct passwd *__restrict, char *__restrict, size_t,
                struct passwd **__restrict) __NOEXCEPT;
+int getpwnam_r(const char *__restrict, struct passwd *__restrict, char *__restrict, size_t,
+               struct passwd **__restrict) __NOEXCEPT;
+
+// Devuelven memoria del hilo que llama (POSIX permite que sea del proceso): vale hasta su próxima llamada.
+struct passwd *getpwuid(uid_t) __NOEXCEPT;
+struct passwd *getpwnam(const char *) __NOEXCEPT;
 
 __END_C_DECLS

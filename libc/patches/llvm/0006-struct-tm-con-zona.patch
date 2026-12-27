@@ -1,0 +1,120 @@
+LLVM libc 22.1.8 (llvm-project ca7933e47d3a), parche de midland-libc 0006: struct tm con tm_gmtoff y tm_zone, y los const
+que faltan en <time.h>.
+
+Son de POSIX.1-2024, y Swift Foundation e ICU los leen. LLVM los tiene como un TODO. Van en el header de LLVM y no en un
+overlay porque struct tm entra también por <wchar.h>: con un overlay de <time.h> habría dos structs de tamaño distinto
+según el orden de los includes. Los llena libc/src/tz.c, que reemplaza a localtime, gmtime y mktime.
+
+El header que genera LLVM declara gmtime, gmtime_r y asctime_r sin el const que pide C (su implementación sí lo tiene).
+Y strftime usa esos campos en %z, %Z y %s: sin eso, con la hora local de verdad, %z y %Z
+no escriben nada.
+
+diff --git a/libc/include/llvm-libc-types/struct_tm.h b/libc/include/llvm-libc-types/struct_tm.h
+index 2ec74eca..072be65d 100644
+--- a/libc/include/llvm-libc-types/struct_tm.h
++++ b/libc/include/llvm-libc-types/struct_tm.h
+@@ -19,7 +19,8 @@ struct tm {
+   int tm_wday;  // days since Sunday
+   int tm_yday;  // days since January
+   int tm_isdst; // Daylight Saving Time flag
+-  // TODO: add tm_gmtoff and tm_zone? (posix extensions)
++  long tm_gmtoff;      // seconds east of UTC
++  const char *tm_zone; // time zone abbreviation
+ };
+ 
+ #endif // LLVM_LIBC_TYPES_STRUCT_TM_H
+diff --git a/libc/include/time.yaml b/libc/include/time.yaml
+index c2b8a1e4..bf68da32 100644
+--- a/libc/include/time.yaml
++++ b/libc/include/time.yaml
+@@ -26,7 +26,7 @@ functions:
+       - stdc
+     return_type: char *
+     arguments:
+-      - type: struct tm *
++      - type: const struct tm *
+       - type: char *
+   - name: ctime
+     standard:
+@@ -93,13 +93,13 @@ functions:
+       - stdc
+     return_type: struct tm *
+     arguments:
+-      - type: time_t *
++      - type: const time_t *
+   - name: gmtime_r
+     standard:
+       - stdc
+     return_type: struct tm *
+     arguments:
+-      - type: time_t *
++      - type: const time_t *
+       - type: struct tm *
+   - name: mktime
+     standard:
+diff --git a/libc/src/time/strftime_core/converter.h b/libc/src/time/strftime_core/converter.h
+index ff0faf35..b800920b 100644
+--- a/libc/src/time/strftime_core/converter.h
++++ b/libc/src/time/strftime_core/converter.h
+@@ -89,10 +89,9 @@ int convert(printf_core::Writer<write_mode> *writer,
+ 
+     // timezone conversions
+   case 'z': // Timezone offset (+/-hhmm) (num conv)
++    return convert_int(writer, to_conv, timeptr);
+   case 'Z': // Timezone name (string conv)
+-    // the standard says if no time zone is determinable, write no characters.
+-    // Leave this here until time zones are implemented.
+-    return 0;
++    return convert_str(writer, to_conv, timeptr);
+   default:
+     return writer->write(to_conv.raw_string);
+   }
+diff --git a/libc/src/time/strftime_core/str_converter.h b/libc/src/time/strftime_core/str_converter.h
+index 13eccd39..5e575da6 100644
+--- a/libc/src/time/strftime_core/str_converter.h
++++ b/libc/src/time/strftime_core/str_converter.h
+@@ -57,8 +57,7 @@ LIBC_INLINE int convert_str(printf_core::Writer<write_mode> *writer,
+     break;
+   case 'Z': // Timezone name
+     // the standard says if no time zone is determinable, write no characters.
+-    return WRITE_OK;
+-    // str = time_reader.get_timezone_name();
++    str = time_reader.get_timezone_name();
+     break;
+   default:
+     __builtin_trap(); // this should be unreachable, but trap if you hit it.
+diff --git a/libc/src/time/time_utils.h b/libc/src/time/time_utils.h
+index 18dc2876..9623a124 100644
+--- a/libc/src/time/time_utils.h
++++ b/libc/src/time/time_utils.h
+@@ -173,8 +173,8 @@ public:
+   }
+ 
+   LIBC_INLINE constexpr cpp::string_view get_timezone_name() const {
+-    // TODO: timezone support
+-    return "UTC";
++    return timeptr->tm_zone == nullptr ? cpp::string_view()
++                                       : cpp::string_view(timeptr->tm_zone);
+   }
+ 
+   // Numbers
+@@ -340,7 +340,7 @@ public:
+ 
+   LIBC_INLINE time_t get_epoch() const {
+     auto seconds = mktime_internal(timeptr);
+-    return seconds ? *seconds : time_utils::out_of_range();
++    return seconds ? *seconds - timeptr->tm_gmtoff : time_utils::out_of_range();
+   }
+ 
+   // returns the timezone offset in microwave time:
+@@ -348,8 +348,8 @@ public:
+   // This means that a shift of -4:30 is returned as -430, simplifying
+   // conversion.
+   LIBC_INLINE constexpr int get_timezone_offset() const {
+-    // TODO: timezone support
+-    return 0;
++    const long MINUTES = timeptr->tm_gmtoff / 60;
++    return static_cast<int>(MINUTES / 60 * 100 + MINUTES % 60);
+   }
+ };
+ 

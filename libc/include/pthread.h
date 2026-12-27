@@ -39,17 +39,24 @@ int pthread_cond_wait(pthread_cond_t *__restrict, pthread_mutex_t *__restrict);
 int pthread_cond_timedwait(pthread_cond_t *__restrict, pthread_mutex_t *__restrict,
                            const struct timespec *__restrict);
 
-// Política y prioridad de un thread (código de error, sin errno). Ver src/kernel/pthread_sched.c.
+// Política y prioridad de un thread (código de error, sin errno). Ver libc/rt/src/sched.rs.
 int pthread_setschedparam(pthread_t, int, const struct sched_param *) __NOEXCEPT;
 int pthread_getschedparam(pthread_t, int *__restrict, struct sched_param *__restrict) __NOEXCEPT;
 
-// Los atributos de un thread vivo, con su stack. Ver src/kernel/pthread_stack.c.
+// Los atributos de un thread vivo, con su stack. Ver libc/rt/src/otros.rs.
 int pthread_getattr_np(pthread_t, pthread_attr_t *) __NOEXCEPT;
 
-// Mismo prototipo que en <signal.h> (POSIX lo pone allá). Ver src/kernel/pthread_kill.c.
+// Mismo prototipo que en <signal.h> (POSIX lo pone allá). Ver libc/rt/src/otros.rs.
 int pthread_kill(pthread_t, int) __NOEXCEPT;
 
-// Devuelve el código de error (0 si anduvo). Ver src/kernel/pthread_clock.c.
+// Devuelve el código de error (0 si anduvo). Ver libc/rt/src/otros.rs.
 int pthread_getcpuclockid(pthread_t, clockid_t *) __NOEXCEPT;
+
+// En Linux todo hilo compite con todos los del sistema: PTHREAD_SCOPE_PROCESS da ENOTSUP. Ver src/proc/misc.c.
+#ifndef PTHREAD_SCOPE_SYSTEM
+#define PTHREAD_SCOPE_SYSTEM 0
+#define PTHREAD_SCOPE_PROCESS 1
+#endif
+int pthread_attr_setscope(pthread_attr_t *, int) __NOEXCEPT;
 
 __END_C_DECLS

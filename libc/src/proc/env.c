@@ -18,6 +18,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/auxv.h>
 
 extern char **environ;
 
@@ -144,3 +145,6 @@ int unsetenv(const char *name) {
   lock_release();
   return 0;
 }
+
+// El kernel pone AT_SECURE cuando el programa ganó privilegios al ejecutarse: su entorno es de otro usuario.
+char *secure_getenv(const char *name) { return getauxval(AT_SECURE) != 0 ? nullptr : getenv(name); }

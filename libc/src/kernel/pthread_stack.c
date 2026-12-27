@@ -115,26 +115,3 @@ int __midland_stack_por_mapeo(pthread_attr_t *attr) {
     return rc;
   return pthread_attr_setstack(attr, (void *)s, (size_t)(e - s));
 }
-
-// La pública está en libc/rt (Rust, src/otros.rs): con un handle de un hilo de Midland actúa sobre
-// la isla, y llama a esta sólo con handles de LLVM (contrato del gancho v2.1 §4).
-int __midland_llvm_pthread_getattr_np(pthread_t thread, pthread_attr_t *attr);
-int __midland_llvm_pthread_getattr_np(pthread_t thread, pthread_attr_t *attr) {
-  if (thread.__attrib == nullptr)
-    return ESRCH;
-  // Un thread creado por pthread_create tiene stack y stacksize exactos en ThreadAttributes; el
-  // mapeo de su stack no sirve: LLVM libc pone el TLS en el mismo mapeo (medido: 512 KiB pedidos,
-  // 564 KiB de mapeo). El principal no los tiene (stack nulo): sale de /proc/self/maps.
-  const char *ta = (const char *)thread.__attrib;
-  void *stack = *(void *const volatile *)(ta + STACK_OFFSET);
-  size_t size = *(const volatile size_t *)(ta + STACKSIZE_OFFSET);
-  if (stack == nullptr || size == 0) {
-    if (!pthread_equal(thread, pthread_self()))
-      return ESRCH; // otro thread sin stack conocido: sólo se puede medir desde adentro
-    return __midland_stack_por_mapeo(attr);
-  }
-  int rc = pthread_attr_init(attr);
-  if (rc != 0)
-    return rc;
-  return pthread_attr_setstack(attr, stack, size);
-}

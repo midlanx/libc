@@ -1,4 +1,4 @@
-// mkstemp, mkostemp, mkstemps y mkostemps. LLVM libc 22.1.8 no las trae.
+// mkstemp, mkostemp, mkstemps, mkostemps y mktemp. LLVM libc 22.1.8 no las trae.
 //
 // Los 6 caracteres del sufijo salen de getrandom (no de rand: predecible = vulnerabilidad de
 // symlink/precomputación en /tmp). El archivo se crea con O_EXCL y modo 0600; si ya existe
@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include <sys/random.h>
+#include <sys/stat.h>
 
 enum { SUFFIX_LEN = 6, MAX_TRIES = 100 };
 
@@ -60,3 +61,28 @@ int mkostemps(char *template, int suffixlen, int flags) {
 int mkostemp(char *template, int flags) { return mkostemps(template, 0, flags); }
 int mkstemps(char *template, int suffixlen) { return mkostemps(template, suffixlen, 0); }
 int mkstemp(char *template) { return mkostemps(template, 0, 0); }
+
+char *mktemp(char *template) {
+  size_t len = strlen(template);
+  if (len < SUFFIX_LEN || memcmp(template + len - SUFFIX_LEN, "XXXXXX", SUFFIX_LEN) != 0) {
+    errno = EINVAL;
+    *template = '\0';
+    return template;
+  }
+  int saved = errno;
+  for (int tries = 0; tries < MAX_TRIES; tries++) {
+    struct stat st;
+    if (!random_chars(template + len - SUFFIX_LEN, SUFFIX_LEN))
+      break;
+    if (lstat(template, &st) == 0) {
+      errno = EEXIST;
+      continue;
+    }
+    if (errno != ENOENT)
+      break; // el directorio no existe o no se puede mirar
+    errno = saved;
+    return template;
+  }
+  *template = '\0';
+  return template;
+}

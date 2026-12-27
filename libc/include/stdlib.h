@@ -27,6 +27,12 @@ int mkstemp(char *) __NOEXCEPT;
 int mkostemp(char *, int) __NOEXCEPT;
 int mkstemps(char *, int) __NOEXCEPT;
 int mkostemps(char *, int, int) __NOEXCEPT;
+// Sólo elige un nombre: entre esto y crearlo, otro proceso puede tomarlo. Para un archivo, mkstemp. Si falla, deja la
+// plantilla en "".
+char *mktemp(char *) __NOEXCEPT;
+
+// getenv, salvo en un programa con más privilegios que quien lo corre (setuid, setgid): ahí, nullptr.
+char *secure_getenv(const char *) __NOEXCEPT;
 
 long random(void) __NOEXCEPT;
 void srandom(unsigned int) __NOEXCEPT;

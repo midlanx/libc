@@ -43,6 +43,7 @@ typedef unsigned int useconds_t;
 __BEGIN_C_DECLS
 
 long sysconf(int) __NOEXCEPT;
+int getdtablesize(void) __NOEXCEPT; // el límite de descriptores abiertos: src/proc/misc.c
 gid_t getegid(void) __NOEXCEPT;
 int usleep(useconds_t) __NOEXCEPT;
 
