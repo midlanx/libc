@@ -325,7 +325,8 @@ stdio-mesa-poc ui_build:
       case "$tok" in
         -o|-Wl,--version-script) skip=1 ;;
         -shared|-fPIC|-pthread|-Wl,-Bsymbolic|-Wl,-soname,*|-Wl,--no-undefined) ;;
-        */build/libc/libmidland-c.a) args+=("$PWD/build/libc/libmidland-c.a") ;;
+        */build/libc/libmidlanx-core.a) ;;
+        */build/libc/libmidland-c.a) args+=("$PWD/build/libc/libmidland-c.a" "$PWD/build/libc/libmidlanx-core.a") ;;
         */build/sysroot/*) args+=("$s/${tok##*/build/sysroot/}") ;;
         *) args+=("$tok") ;;
       esac
@@ -389,7 +390,8 @@ vk-render-core ui_build:
       case "$tok" in
         -o|-Wl,--version-script) skip=1 ;;
         -shared|-fPIC|-pthread|-Wl,-Bsymbolic|-Wl,-soname,*|-Wl,--no-undefined) ;;
-        */build/libc/libmidland-c.a) args+=("$PWD/build/libc/libmidland-c.a") ;;
+        */build/libc/libmidlanx-core.a) ;;
+        */build/libc/libmidland-c.a) args+=("$PWD/build/libc/libmidland-c.a" "$PWD/build/libc/libmidlanx-core.a") ;;
         */build/sysroot/*) args+=("$s/${tok##*/build/sysroot/}") ;;
         *) args+=("$tok") ;;
       esac
